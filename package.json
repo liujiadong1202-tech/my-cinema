@@ -1,0 +1,10 @@
+{
+  "name": "p2p-cinema",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "dev:server": "npm --prefix server start",
+    "dev:client": "npm --prefix client run dev"
+  }
+}
