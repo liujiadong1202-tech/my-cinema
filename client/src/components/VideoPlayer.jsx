@@ -1,4 +1,5 @@
-export default function VideoPlayer({ videoRef, src, isHost, onPlay, onPause, onSeek }) {
+export default function VideoPlayer({ videoRef, src, mseReady, mseError, isHost, receiving, onPlay, onPause, onSeek }) {
+  const hasMedia = !!src || mseReady;
   return (
     <div className="player-wrap">
       <video
@@ -12,8 +13,18 @@ export default function VideoPlayer({ videoRef, src, isHost, onPlay, onPause, on
         onPause={isHost ? onPause : undefined}
         onSeeked={isHost ? onSeek : undefined}
       />
-      {!src && <div className="placeholder">等待主持人分享视频…</div>}
-      {!isHost && src && (
+      {!hasMedia && (
+        <div className="placeholder">
+          {mseError
+            ? mseError
+            : receiving
+              ? `正在接收「${receiving.name}」 ${Math.round(
+                  (receiving.received / receiving.total) * 100
+                )}%`
+              : '等待主持人分享视频…'}
+        </div>
+      )}
+      {!isHost && hasMedia && (
         <input
           className="volume"
           type="range"

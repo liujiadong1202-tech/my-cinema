@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSocket } from '../lib/socket.js';
 import { MeshManager } from '../lib/rtc.js';
+import { createMsePlayer } from '../lib/msePlayer.js';
 import PeerGrid from './PeerGrid.jsx';
 import VideoPlayer from './VideoPlayer.jsx';
 import FileShare from './FileShare.jsx';
@@ -17,14 +18,19 @@ export default function Room({ session, onLeave }) {
   const [camOn, setCamOn] = useState(false);
   const [micOn, setMicOn] = useState(true);
   const [videoSrc, setVideoSrc] = useState(null);
+  const [mseReady, setMseReady] = useState(false);
+  const [mseError, setMseError] = useState('');
   const [needsTap, setNeedsTap] = useState(false);
   const [toast, setToast] = useState('');
   const [progress, setProgress] = useState(() => new Map());
+  const [receiving, setReceiving] = useState(null);
 
   const videoRef = useRef(null);
   const meshRef = useRef(null);
+  const localStreamRef = useRef(null);
   const fileBuffersRef = useRef(new Map());
   const isHostRef = useRef(session.isHost);
+  const mediaStateRef = useRef({ playing: false, time: 0 });
 
   useEffect(() => {
     isHostRef.current = isHost;
@@ -51,8 +57,10 @@ export default function Room({ session, onLeave }) {
         return;
       }
       if (stream) {
+        localStreamRef.current = stream;
         setLocalStream(stream);
         setCamOn(stream.getVideoTracks().length > 0);
+        meshRef.current?.setLocalStream(stream);
       }
     }
     initMedia();
@@ -62,28 +70,111 @@ export default function Room({ session, onLeave }) {
     };
   }, []);
 
+  const applyStoredState = useCallback((video) => {
+    if (!video || video.readyState < 1) return;
+    const state = mediaStateRef.current;
+    const target = Math.min(state.time || 0, video.duration || state.time || 0);
+    video.currentTime = target;
+    if (state.playing) {
+      const p = video.play();
+      p?.catch?.(() => setNeedsTap(true));
+    }
+  }, []);
+
   useEffect(() => {
     const mesh = new MeshManager({
       signal: (to, data) => socket.emit('signal', { to, data }),
       onRemoteStream: (id, stream) =>
-        setRemoteStreams((prev) => new Map(prev).set(id, stream)),
+        setRemoteStreams((prev) => {
+          const existing = prev.get(id);
+          if (existing) {
+            stream.getTracks().forEach((track) => {
+              if (!existing.getTracks().includes(track)) existing.addTrack(track);
+            });
+            return prev;
+          }
+          return new Map(prev).set(id, stream);
+        }),
       onFileMeta: (id, meta) => {
-        const buf = fileBuffersRef.current.get(meta.fileId) || { chunks: new Map(), meta: null };
+        const buf = fileBuffersRef.current.get(meta.fileId) || {};
         buf.meta = meta;
+        buf.received = 0;
+        buf.lastUpdate = 0;
+        setMseReady(false);
+        setMseError('');
+        window.__p2pDebug = window.__p2pDebug || {};
+        window.__p2pDebug.lastMetaMode = meta.mode;
+        window.__p2pDebug.lastMetaMuted = !!meta.muted;
+        if (meta.mode === 'mse') {
+          buf.mode = 'mse';
+          buf.parts = [];
+          mseFlowRef.current = { fileId: meta.fileId };
+          flowSentRef.current = null;
+          buf.player = createMsePlayer(videoRef.current, meta.codec);
+          buf.player.on('error', (e) => {
+            const message = `MSE 播放错误: ${e?.message || '未知'}（该视频的编码可能不被浏览器支持）`;
+            console.error('[mse]', message);
+            setMseError(message);
+            setToast(message);
+            socket.emit('fileFlow', { fileId: meta.fileId, running: true });
+          });
+          buf.player.on('readyToPlay', () => {
+            setReceiving(null);
+            setMseReady(true);
+            applyStoredState(videoRef.current);
+          });
+          if (meta.muted) setToast('该视频音频编码不受浏览器支持，已静音播放画面');
+        } else {
+          buf.mode = 'blob';
+          buf.chunks = new Map();
+        }
         fileBuffersRef.current.set(meta.fileId, buf);
+        setReceiving({ fileId: meta.fileId, name: meta.name, total: meta.size, received: 0, mode: buf.mode });
       },
-      onFileChunk: (id, fileId, index, chunk) => {
+      onFileChunk: (id, fileId, index, chunk, last) => {
         const buf = fileBuffersRef.current.get(fileId);
         if (!buf) return;
-        buf.chunks.set(index, chunk);
+        buf.received += chunk.byteLength;
+        if (buf.mode === 'mse') {
+          buf.parts.push(chunk);
+          if (last) {
+            const seg = buf.parts;
+            buf.parts = [];
+            const total = seg.reduce((n, b) => n + b.byteLength, 0);
+            const merged = new Uint8Array(total);
+            let off = 0;
+            for (const b of seg) {
+              merged.set(new Uint8Array(b), off);
+              off += b.byteLength;
+            }
+            buf.player.append(merged.buffer);
+          }
+        } else if (buf.mode === 'blob') {
+          buf.chunks.set(index, chunk);
+        }
+        const now = Date.now();
+        if (buf.lastUpdate && now - buf.lastUpdate < 100) return;
+        buf.lastUpdate = now;
+        setReceiving((prev) =>
+          prev && prev.fileId === fileId ? { ...prev, received: buf.received } : prev
+        );
       },
       onFileDone: (id, fileId) => {
         const buf = fileBuffersRef.current.get(fileId);
         if (!buf) return;
+        if (buf.mode === 'mse') {
+          buf.player.endOfStream();
+          if (mseFlowRef.current.fileId === fileId) mseFlowRef.current.fileId = null;
+          fileBuffersRef.current.delete(fileId);
+          setReceiving(null);
+          setToast(`已开始播放「${buf.meta?.name || fileId}」`);
+          return;
+        }
         const parts = [...buf.chunks.values()];
         const blob = new Blob(parts, { type: buf.meta?.mime || 'video/mp4' });
         const url = URL.createObjectURL(blob);
         setVideoSrc(url);
+        setReceiving(null);
         setToast(`已接收「${buf.meta?.name || fileId}」`);
         fileBuffersRef.current.delete(fileId);
       },
@@ -91,6 +182,9 @@ export default function Room({ session, onLeave }) {
         setProgress((prev) => new Map(prev).set(fileId, ratio))
     });
     meshRef.current = mesh;
+    if (localStreamRef.current) {
+      mesh.setLocalStream(localStreamRef.current);
+    }
 
     socket.on('syncRequest', () => {
       const video = videoRef.current;
@@ -98,12 +192,37 @@ export default function Room({ session, onLeave }) {
         sendMedia({ type: 'state', playing: !video.paused, time: video.currentTime });
       }
     });
+    socket.on('fileFlow', ({ running }) => {
+      meshRef.current?.setFlow(!running);
+      if (!running) console.log('[flow] 成员缓冲已满，暂停发送等待播放消耗');
+    });
 
     return () => {
       socket.off('syncRequest');
+      socket.off('fileFlow');
       mesh.closeAll();
       meshRef.current = null;
     };
+  }, [socket]);
+
+  const flowSentRef = useRef(null);
+  const mseFlowRef = useRef({ fileId: null });
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const f = mseFlowRef.current;
+      if (!f.fileId) return;
+      const buf = fileBuffersRef.current.get(f.fileId);
+      const ahead = buf?.player?.getAhead?.() ?? -1;
+      if (ahead < 0) return;
+      let want = null;
+      if (ahead > 45) want = 'pause';
+      else if (ahead < 15) want = 'resume';
+      if (want && want !== flowSentRef.current) {
+        flowSentRef.current = want;
+        socket.emit('fileFlow', { fileId: f.fileId, running: want !== 'pause' });
+      }
+    }, 250);
+    return () => clearInterval(timer);
   }, [socket]);
 
   const sendMedia = useCallback((msg) => socket.emit('media', msg), [socket]);
@@ -114,7 +233,7 @@ export default function Room({ session, onLeave }) {
     }
     function onPeerJoined({ id, name }) {
       setPeers((prev) => new Map(prev).set(id, name));
-      meshRef.current?.connect(id, true);
+      meshRef.current?.connect(id, true).catch(() => {});
       socket.emit('syncRequest');
     }
     function onPeerLeft({ id }) {
@@ -128,6 +247,7 @@ export default function Room({ session, onLeave }) {
         next.delete(id);
         return next;
       });
+      meshRef.current?.setFlow(false);
     }
     function onHostChanged({ hostId }) {
       setIsHost(hostId === socket.id);
@@ -147,7 +267,20 @@ export default function Room({ session, onLeave }) {
 
   useEffect(() => {
     function onMedia(msg) {
+      window.__p2pDebug = window.__p2pDebug || {};
+      window.__p2pDebug.mediaMsgs = (window.__p2pDebug.mediaMsgs || 0) + 1;
       const video = videoRef.current;
+      if (msg.type === 'play') {
+        mediaStateRef.current = { playing: true, time: msg.time };
+      } else if (msg.type === 'pause') {
+        mediaStateRef.current = { playing: false, time: msg.time };
+      } else if (msg.type === 'seek') {
+        mediaStateRef.current = { ...mediaStateRef.current, time: msg.time };
+      } else if (msg.type === 'position') {
+        mediaStateRef.current = { playing: msg.playing, time: msg.time };
+      } else if (msg.type === 'state') {
+        mediaStateRef.current = { playing: msg.playing, time: msg.time };
+      }
       if (!video) return;
       if (msg.type === 'play') {
         video.currentTime = msg.time;
@@ -197,6 +330,18 @@ export default function Room({ session, onLeave }) {
     return () => clearInterval(timer);
   }, [isHost, sendMedia]);
 
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !videoSrc) return;
+    if (video.readyState >= 1) {
+      applyStoredState(video);
+    } else {
+      const apply = () => applyStoredState(video);
+      video.addEventListener('loadedmetadata', apply, { once: true });
+      return () => video.removeEventListener('loadedmetadata', apply);
+    }
+  }, [videoSrc, applyStoredState]);
+
   function toggleCam() {
     const tracks = localStream?.getVideoTracks();
     if (!tracks?.length) return;
@@ -242,7 +387,10 @@ export default function Room({ session, onLeave }) {
         <VideoPlayer
           videoRef={videoRef}
           src={videoSrc}
+          mseReady={mseReady}
+          mseError={mseError}
           isHost={isHost}
+          receiving={receiving}
           onPlay={() => sendMedia({ type: 'play', time: videoRef.current.currentTime })}
           onPause={() => sendMedia({ type: 'pause', time: videoRef.current.currentTime })}
           onSeek={() => sendMedia({ type: 'seek', time: videoRef.current.currentTime })}
@@ -251,7 +399,18 @@ export default function Room({ session, onLeave }) {
           <FileShare
             meshRef={meshRef}
             progress={progress}
-            onPick={(file) => setVideoSrc(URL.createObjectURL(file))}
+            onPick={(meta) =>
+              setVideoSrc((old) => {
+                if (old) URL.revokeObjectURL(old);
+                return URL.createObjectURL(meta.file);
+              })
+            }
+            onClear={() =>
+              setVideoSrc((old) => {
+                if (old) URL.revokeObjectURL(old);
+                return null;
+              })
+            }
           />
         )}
         {needsTap && (

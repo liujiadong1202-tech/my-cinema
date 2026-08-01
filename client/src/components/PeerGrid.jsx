@@ -1,15 +1,16 @@
+import { useEffect, useRef } from 'react';
+
 export default function PeerGrid({ localStream, remoteStreams, peerNames }) {
+  const localVideoRef = useRef(null);
+
+  useEffect(() => {
+    if (localVideoRef.current) localVideoRef.current.srcObject = localStream;
+  }, [localStream]);
+
   return (
     <div className="peers">
       <div className="peer-card">
-        <video
-          ref={(el) => {
-            if (el && localStream) el.srcObject = localStream;
-          }}
-          autoPlay
-          muted
-          playsInline
-        />
+        <video ref={localVideoRef} autoPlay muted playsInline />
         <span className="label">我</span>
       </div>
       {[...remoteStreams.entries()].map(([id, stream]) => (
