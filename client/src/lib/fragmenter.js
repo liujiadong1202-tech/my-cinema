@@ -15,6 +15,27 @@ export function canFragment(file) {
   return /\.(mp4|m4v|m4a|mov)$/i.test(file.name) || (file.type || '').startsWith('video/mp4');
 }
 
+async function findMoov(file) {
+  const tailLen = Math.min(8 * 1024 * 1024, file.size);
+  const tail = await readSlice(file, file.size - tailLen, file.size);
+  const view = new DataView(tail);
+  const bytes = new Uint8Array(tail);
+  const tailStart = file.size - tailLen;
+  let best = null;
+  for (let i = 4; i + 4 <= bytes.length; i++) {
+    if (!(bytes[i] === 0x6d && bytes[i + 1] === 0x6f && bytes[i + 2] === 0x6f && bytes[i + 3] === 0x76)) continue;
+    let boxSize = view.getUint32(i - 4, false);
+    const boxStart = tailStart + i - 4;
+    if (boxSize === 1 && i + 8 <= bytes.length) {
+      boxSize = Number(view.getBigUint64(i, false));
+    }
+    if (boxSize < 8 || boxStart < 0 || boxStart + boxSize > file.size) continue;
+    if (boxStart <= READ_SIZE) continue;
+    if (!best || boxStart > best.start) best = { start: boxStart, size: boxSize };
+  }
+  return best;
+}
+
 export async function* fragmentFile(file, { startTime = 0, signal } = {}) {
   const mp4box = createFile();
   const queue = [];
@@ -91,7 +112,37 @@ export async function* fragmentFile(file, { startTime = 0, signal } = {}) {
     mp4box.start();
   };
 
+  const moov = await findMoov(file);
+  window.__p2pDebug = window.__p2pDebug || {};
+  window.__p2pDebug.moovFirst = !!moov;
   let offset = 0;
+  if (moov) {
+    const m = await readSlice(file, moov.start, moov.start + moov.size);
+    if (signal?.aborted) return;
+    m.fileStart = moov.start;
+    try {
+      mp4box.appendBuffer(m);
+    } catch (e) {
+      throw parseError || e;
+    }
+    if (parseError) throw parseError;
+    while (queue.length) yield queue.shift();
+    while (offset < moov.start) {
+      if (signal?.aborted) return;
+      const end = Math.min(offset + READ_SIZE, moov.start);
+      const block = await readSlice(file, offset, end);
+      if (parseError) throw parseError;
+      block.fileStart = offset;
+      try {
+        mp4box.appendBuffer(block);
+      } catch (e) {
+        throw parseError || e;
+      }
+      offset = end;
+      while (queue.length) yield queue.shift();
+    }
+    offset = moov.start + moov.size;
+  }
   while (offset < file.size) {
     if (signal?.aborted) return;
     const end = Math.min(offset + READ_SIZE, file.size);

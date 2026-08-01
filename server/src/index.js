@@ -90,6 +90,12 @@ io.on('connection', (socket) => {
     socket.to(room.hostId).emit('fileFlow', { from: socket.id, ...payload });
   });
 
+  socket.on('clientCap', (payload) => {
+    const room = socket.data.room;
+    if (!room) return;
+    socket.to(room.roomId).emit('clientCap', { from: socket.id, ...payload });
+  });
+
   socket.on('leaveRoom', () => leave(socket));
   socket.on('disconnect', () => leave(socket));
 });

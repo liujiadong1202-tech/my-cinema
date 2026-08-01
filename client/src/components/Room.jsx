@@ -2,11 +2,25 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSocket } from '../lib/socket.js';
 import { MeshManager } from '../lib/rtc.js';
 import { createMsePlayer } from '../lib/msePlayer.js';
+import { swProxyInit, swProxyChunk, swProxyDone, swProxyReset, swProxyUrl, waitSwProxyReady } from '../lib/swProxy.js';
 import PeerGrid from './PeerGrid.jsx';
 import VideoPlayer from './VideoPlayer.jsx';
 import FileShare from './FileShare.jsx';
 
 const SYNC_THRESHOLD = 0.6;
+
+function supportsMseVideo() {
+  const Ctor = window.ManagedMediaSource || window.MediaSource;
+  if (typeof Ctor === 'undefined') return false;
+  try {
+    if (typeof Ctor.isTypeSupported === 'function') {
+      return Ctor.isTypeSupported('video/mp4; codecs="avc1.42E01E"');
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
 
 export default function Room({ session, onLeave }) {
   const socket = getSocket();
@@ -25,6 +39,7 @@ export default function Room({ session, onLeave }) {
   const [progress, setProgress] = useState(() => new Map());
   const [receiving, setReceiving] = useState(null);
   const [camsVisible, setCamsVisible] = useState(true);
+  const [showDbg, setShowDbg] = useState(false);
 
   const videoRef = useRef(null);
   const meshRef = useRef(null);
@@ -33,6 +48,27 @@ export default function Room({ session, onLeave }) {
   const isHostRef = useRef(session.isHost);
   const mediaStateRef = useRef({ playing: false, time: 0 });
   const transferRef = useRef(null);
+  const proxyFileIdRef = useRef(null);
+
+  const startSwProxy = useCallback((buf, meta) => {
+    buf.mode = 'sw-proxy';
+    buf.parts = [];
+    buf.pending = [];
+    proxyFileIdRef.current = meta.fileId;
+    waitSwProxyReady().then((ready) => {
+      if (!ready) {
+        setToast('Service Worker 不可用，无法流式播放');
+        return;
+      }
+      swProxyInit(meta.fileId, meta.size, meta.mime || 'video/mp4');
+      for (const p of buf.pending) swProxyChunk(meta.fileId, p);
+      buf.pending = null;
+      const proxyUrl = swProxyUrl(meta.fileId);
+      console.log('[room] setting video src to proxy:', proxyUrl);
+      setVideoSrc(proxyUrl);
+      setReceiving(null);
+    });
+  }, []);
 
   useEffect(() => {
     isHostRef.current = isHost;
@@ -42,17 +78,21 @@ export default function Room({ session, onLeave }) {
     let cancelled = false;
     let stream = null;
     async function initMedia() {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: { width: 320, height: 240 }
-        });
-      } catch {
+      const attempts = [
+        { audio: true, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } },
+        { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } },
+        { audio: true }
+      ];
+      for (const constraints of attempts) {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
         } catch {
-          // camera and microphone denied, watch-only mode
+          stream = null;
         }
+      }
+      if (!stream && !cancelled) {
+        setToast('摄像头/麦克风不可用：需通过 HTTPS 访问且允许相机、麦克风权限');
       }
       if (cancelled) {
         stream?.getTracks().forEach((t) => t.stop());
@@ -107,6 +147,11 @@ export default function Room({ session, onLeave }) {
         window.__p2pDebug = window.__p2pDebug || {};
         window.__p2pDebug.lastMetaMode = meta.mode;
         window.__p2pDebug.lastMetaMuted = !!meta.muted;
+        window.__p2pDebug.lastMetaCodec = meta.codec || '';
+        if (meta.mode === 'mse' && !supportsMseVideo()) {
+          startSwProxy(buf, meta);
+          return;
+        }
         if (meta.mode === 'mse') {
           for (const [fid, oldBuf] of fileBuffersRef.current) {
             if (oldBuf.mode === 'mse') {
@@ -133,6 +178,10 @@ export default function Room({ session, onLeave }) {
           });
           if (meta.muted) setToast('该视频音频编码不受浏览器支持，已静音播放画面');
         } else {
+          if (!supportsMseVideo()) {
+            startSwProxy(buf, meta);
+            return;
+          }
           buf.mode = 'blob';
           buf.chunks = new Map();
         }
@@ -157,6 +206,12 @@ export default function Room({ session, onLeave }) {
             }
             buf.player.append(merged.buffer);
           }
+        } else if (buf.mode === 'sw-proxy') {
+          if (buf.pending) {
+            buf.pending.push(chunk);
+          } else {
+            swProxyChunk(fileId, chunk);
+          }
         } else if (buf.mode === 'blob') {
           buf.chunks.set(index, chunk);
         }
@@ -175,6 +230,15 @@ export default function Room({ session, onLeave }) {
           if (mseFlowRef.current.fileId === fileId) mseFlowRef.current.fileId = null;
           fileBuffersRef.current.delete(fileId);
           setReceiving(null);
+          transferRef.current?.done?.();
+          setToast(`已开始播放「${buf.meta?.name || fileId}」`);
+          return;
+        }
+        if (buf.mode === 'sw-proxy') {
+          swProxyDone(fileId);
+          fileBuffersRef.current.delete(fileId);
+          setReceiving(null);
+          transferRef.current?.done?.();
           setToast(`已开始播放「${buf.meta?.name || fileId}」`);
           return;
         }
@@ -190,6 +254,7 @@ export default function Room({ session, onLeave }) {
         setProgress((prev) => new Map(prev).set(fileId, ratio))
     });
     meshRef.current = mesh;
+    meshRef.current.mseSupported = supportsMseVideo();
     if (localStreamRef.current) {
       mesh.setLocalStream(localStreamRef.current);
     }
@@ -298,6 +363,7 @@ export default function Room({ session, onLeave }) {
         video.pause();
       } else if (msg.type === 'seek') {
         video.currentTime = msg.time;
+        if (proxyFileIdRef.current) swProxyReset(proxyFileIdRef.current);
       } else if (msg.type === 'position') {
         const diff = msg.time - video.currentTime;
         if (video.paused !== msg.playing) {
@@ -336,6 +402,22 @@ export default function Room({ session, onLeave }) {
     }, 1000);
     return () => clearInterval(timer);
   }, [isHost, sendMedia]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const onErr = () => {
+      const v = videoRef.current;
+      window.__p2pDebug = window.__p2pDebug || {};
+      window.__p2pDebug.videoError = {
+        code: v?.error?.code,
+        msg: v?.error?.message,
+        time: Date.now()
+      };
+    };
+    video.addEventListener('error', onErr);
+    return () => video.removeEventListener('error', onErr);
+  }, [videoSrc]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -383,6 +465,7 @@ export default function Room({ session, onLeave }) {
           <button onClick={() => setCamsVisible((v) => !v)}>
             {camsVisible ? '隐藏视频画面' : '显示视频画面'}
           </button>
+          <button onClick={() => setShowDbg((v) => !v)}>调试</button>
           <button className="danger" onClick={leave}>
             退出
           </button>
@@ -443,6 +526,68 @@ export default function Room({ session, onLeave }) {
         )}
       </div>
       {toast && <div className="toast">{toast}</div>}
+      {showDbg && (
+        <div className="dbg-panel">
+          {[
+            ['iOS/MMS 支持', supportsMseVideo() ? '✓ 是' : '✗ 否'],
+            ['ManagedMediaSource', typeof window.ManagedMediaSource !== 'undefined' ? '✓ 存在' : '✗ 无'],
+            ['MediaSource', typeof window.MediaSource !== 'undefined' ? '✓ 存在' : '✗ 无'],
+            ['ServiceWorker 控制器', navigator.serviceWorker?.controller ? '✓ 激活' : '✗ 未激活'],
+            ['UA', (navigator.userAgent.match(/OS (\d+[._]\d+)/)?.[1] || navigator.platform || '?')],
+            [
+              'video 错误',
+              (() => {
+                const e = window.__p2pDebug?.videoError;
+                return e ? `code=${e.code} ${e.msg || ''}` : '无';
+              })()
+            ],
+            ['video readyState', videoRef.current ? videoRef.current.readyState : '无'],
+            ['发送模式', window.__p2pDebug?.lastMetaMode || '未开始'],
+            ['音轨 codec', window.__p2pDebug?.lastMetaCodec || '无'],
+            ['音频被静音', window.__p2pDebug?.lastMetaMuted ? '✓ 是(被丢弃)' : '✗ 否'],
+            [
+              'MMS AC-3 支持',
+              (() => {
+                try {
+                  return window.ManagedMediaSource?.isTypeSupported?.('video/mp4; codecs="ac-3"') ? '✓ 支持' : '✗ 不支持';
+                } catch {
+                  return '✗ 不支持';
+                }
+              })()
+            ],
+            ['接收进度', receiving ? `${receiving.mode} ${Math.round((receiving.received / receiving.total) * 100)}%` : '无'],
+            ['MSE appends', window.__p2pDebug?.mseAppends ?? 0],
+            ['MSE sourceopen', window.__p2pDebug?.mseSourceOpened ?? 0],
+            ...(() => {
+              const m = window.__p2pDebug?.mse || {};
+              return [
+                ['append 调用', m.appendCalls ?? 0],
+                ['updateend 数', m.updateends ?? 0],
+                ['队列长度', m.queueLen ?? 0],
+                ['队列峰值', m.queueMax ?? 0],
+                ['appending', m.appending ? '✓ 卡住?' : '✗'],
+                ['sb.updating', m.sbUpdating ? '✓ 卡住?' : '✗'],
+                ['缓冲区间', m.buffered || '无'],
+                ['当前时间', m.currentTime ?? 0],
+                ['duration', m.duration ?? 0],
+                ['暂停', m.paused === false ? '✗(播放中)' : '✓(暂停)'],
+                ['sb 错误数', m.errors ?? 0],
+                ['最后错误', m.lastError || '无'],
+                ['bufferedchange', m.bufferedchanges ?? 0],
+                ['endStream', m.endExecuted ? '✓ 已执行' : m.endCalled ? '等待队列清空' : '未调用']
+              ];
+            })(),
+            ['MSE ended', window.__p2pDebug?.mseEnded ? '✓' : '✗'],
+            ['MSE 重试', window.__p2pDebug?.mseQuotaRetries ?? 0],
+            ['SW 消息', JSON.stringify(window.__p2pDebug?.sw || {})],
+            ['media 同步消息', window.__p2pDebug?.mediaMsgs ?? 0]
+          ].map(([k, v]) => (
+            <div key={k}>
+              <b>{k}:</b> {String(v)}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -21,6 +21,7 @@ export class MeshManager {
     this.localStream = null;
     this.peers = new Map();
     this.flowRef = { paused: false };
+    this.mseSupported = true;
   }
 
   setFlow(paused) {
@@ -122,10 +123,43 @@ export class MeshManager {
     try {
       const msg = JSON.parse(data);
       if (msg.type === 'hello') return;
+      if (msg.type === 'capReq') {
+        this.sendSync(id, { type: 'cap', mse: !!this.mseSupported });
+        return;
+      }
+      if (msg.type === 'cap') {
+        this.peers.get(id)?.capAnswer?.(!!msg.mse);
+        return;
+      }
       this.onSync?.(id, msg);
     } catch {
       // ignore malformed messages
     }
+  }
+
+  async checkPeersMse() {
+    const ids = [...this.peers.keys()];
+    if (!ids.length) return false;
+    const answers = await Promise.all(
+      ids.map(
+        (id) =>
+          new Promise((resolve) => {
+            const peer = this.peers.get(id);
+            if (!peer) return resolve(false);
+            const timer = setTimeout(() => {
+              if (peer.capAnswer) peer.capAnswer = null;
+              resolve(false);
+            }, 3000);
+            peer.capAnswer = (mse) => {
+              clearTimeout(timer);
+              peer.capAnswer = null;
+              resolve(mse);
+            };
+            this.sendSync(id, { type: 'capReq' });
+          })
+      )
+    );
+    return answers.every(Boolean);
   }
 
   handleFile(id, data) {
@@ -153,8 +187,7 @@ export class MeshManager {
     }
   }
 
-  async sendStream({ name, mime, size }, readNext) {
-    const fileId = uuid();
+  async sendStream({ name, mime, size }, readNext, fileId = uuid()) {
     const ids = [...this.peers.keys()];
     await this.waitChannels(ids);
     for (const id of ids) {
@@ -198,8 +231,7 @@ export class MeshManager {
     }
   }
 
-  async sendMse({ name, mime, size }, fragmenter, { signal } = {}) {
-    const fileId = uuid();
+  async sendMse({ name, mime, size }, fragmenter, { fileId = uuid(), signal } = {}) {
     const ids = [...this.peers.keys()];
     await this.waitChannels(ids);
     this.setFlow(false);

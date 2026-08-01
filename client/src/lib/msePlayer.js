@@ -1,5 +1,6 @@
 export function createMsePlayer(video, codec) {
-  const ms = new MediaSource();
+  const MediaSourceCtor = window.ManagedMediaSource || window.MediaSource;
+  const ms = new MediaSourceCtor();
   const listeners = {};
   let sb = null;
   let appending = false;
@@ -8,6 +9,39 @@ export function createMsePlayer(video, codec) {
   let readyToPlay = false;
   let pendingEnd = false;
   const queue = [];
+  const D = (() => {
+    const d = (window.__p2pDebug = window.__p2pDebug || {});
+    d.mse = d.mse || {};
+    const s = d.mse;
+    s.appendCalls = s.appendCalls || 0;
+    s.updateends = s.updateends || 0;
+    s.errors = s.errors || 0;
+    s.bufferedchanges = s.bufferedchanges || 0;
+    s.queueMax = s.queueMax || 0;
+    return s;
+  })();
+  const bufferedSummary = () => {
+    try {
+      if (!sb || !sb.buffered || !sb.buffered.length) return '无';
+      let out = '';
+      for (let i = 0; i < sb.buffered.length; i++) {
+        out += `[${sb.buffered.start(i).toFixed(1)}-${sb.buffered.end(i).toFixed(1)}]`;
+      }
+      return out;
+    } catch {
+      return '?';
+    }
+  };
+  const snapshot = () => {
+    D.queueLen = queue.length;
+    D.appending = appending;
+    D.sbUpdating = !!sb?.updating;
+    D.currentTime = video.currentTime;
+    D.paused = video.paused;
+    D.readyState = video.readyState;
+    D.buffered = bufferedSummary();
+    D.duration = video.duration;
+  };
 
   const fireReady = () => {
     if (readyToPlay) return;
@@ -30,12 +64,19 @@ export function createMsePlayer(video, codec) {
   const drain = () => {
     if (appending || !sb || sb.updating || !queue.length) return;
     appending = true;
+    D.appending = true;
+    D.queueLen = queue.length;
+    D.queueMax = Math.max(D.queueMax, queue.length);
     const next = queue[0];
     try {
       sb.appendBuffer(next);
+      D.appendCalls++;
       queue.shift();
     } catch (e) {
       appending = false;
+      D.appending = false;
+      D.errors++;
+      D.lastError = String(e?.name || e);
       if (e?.name === 'QuotaExceededError') {
         retries++;
         dbg().mseQuotaRetries = (dbg().mseQuotaRetries || 0) + 1;
@@ -63,15 +104,30 @@ export function createMsePlayer(video, codec) {
   ms.addEventListener(
     'sourceopen',
     () => {
+      dbg().mseSourceOpened = (dbg().mseSourceOpened || 0) + 1;
       try {
         sb = ms.addSourceBuffer(codec);
+        sb.addEventListener('error', (e) => {
+          D.errors++;
+          D.lastError = 'SourceBuffer error';
+          console.error('[mse] SourceBuffer error', e);
+        });
+        if (window.ManagedMediaSource) {
+          sb.addEventListener('bufferedchange', () => {
+            D.bufferedchanges++;
+          });
+        }
         sb.addEventListener('updateend', () => {
           appending = false;
+          D.appending = false;
+          D.sbUpdating = false;
+          D.updateends++;
           appended++;
           retries = 0;
           maybeEnd();
           trim();
           drain();
+          snapshot();
           if (appended > 1) fireReady();
           dbg().mseAppends = (dbg().mseAppends || 0) + 1;
         });
@@ -99,8 +155,16 @@ export function createMsePlayer(video, codec) {
     }
   };
   video.addEventListener('timeupdate', trim);
+  if (window.ManagedMediaSource) {
+    video.disableRemotePlayback = true;
+    video.addEventListener('startstreaming', () => {
+      const p = video.play();
+      p?.catch?.(() => {});
+    });
+  }
 
   video.src = URL.createObjectURL(ms);
+  const snapTimer = setInterval(snapshot, 1000);
 
   return {
     append(buffer) {
@@ -117,9 +181,11 @@ export function createMsePlayer(video, codec) {
     },
     endOfStream() {
       dbg().mseEnded = true;
+      D.endCalled = true;
       if (ms.readyState === 'open' && !appending && !sb?.updating && !queue.length) {
         try {
           ms.endOfStream();
+          D.endExecuted = true;
         } catch {
           // ignore
         }
@@ -127,11 +193,13 @@ export function createMsePlayer(video, codec) {
         pendingEnd = true;
       }
       fireReady();
+      snapshot();
     },
     on(event, cb) {
       listeners[event] = cb;
     },
     destroy() {
+      clearInterval(snapTimer);
       video.removeEventListener('timeupdate', trim);
       try {
         ms.endOfStream();
