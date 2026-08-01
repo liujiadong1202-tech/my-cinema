@@ -15,7 +15,7 @@ export function canFragment(file) {
   return /\.(mp4|m4v|m4a|mov)$/i.test(file.name) || (file.type || '').startsWith('video/mp4');
 }
 
-export async function* fragmentFile(file) {
+export async function* fragmentFile(file, { startTime = 0, signal } = {}) {
   const mp4box = createFile();
   const queue = [];
   let waiter = null;
@@ -79,11 +79,21 @@ export async function* fragmentFile(file) {
     started = true;
     emit({ kind: 'ready', codec, muted });
     emit({ kind: 'init', buffer: initSeg.buffer });
+    if (startTime > 0) {
+      window.__p2pDebug = window.__p2pDebug || {};
+      window.__p2pDebug.fragSeek = (window.__p2pDebug.fragSeek || 0) + 1;
+      try {
+        mp4box.seek(startTime, true);
+      } catch {
+        // seek 失败（如 moov 未就绪）则从头开始
+      }
+    }
     mp4box.start();
   };
 
   let offset = 0;
   while (offset < file.size) {
+    if (signal?.aborted) return;
     const end = Math.min(offset + READ_SIZE, file.size);
     const block = await readSlice(file, offset, end);
     if (parseError) throw parseError;

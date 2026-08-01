@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fragmentFile, canFragment } from '../lib/fragmenter.js';
 
 const READ_SIZE = 8 * 1024 * 1024;
@@ -21,22 +21,35 @@ async function* readStream(file) {
   }
 }
 
-export default function FileShare({ meshRef, progress, onPick, onClear }) {
+export default function FileShare({ meshRef, progress, onPick, onClear, transferRef }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const abortRef = useRef(null);
+  const currentRef = useRef(null);
+  const restartTimerRef = useRef(null);
+  const lastStartRef = useRef(0);
 
-  async function onFile(event) {
-    const file = event.target.files?.[0];
+  async function startTransfer(startTime = 0) {
+    lastStartRef.current = startTime;
+    const { file, meta } = currentRef.current || {};
     if (!file || !meshRef.current) return;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    const ctl = new AbortController();
+    abortRef.current = ctl;
     setSending(true);
     setError('');
-    const meta = { file, name: file.name, mime: file.type || 'video/mp4', size: file.size };
     try {
-      onPick(meta);
       let sent = false;
       if (canFragment(file)) {
         try {
-          await meshRef.current.sendMse(meta, fragmentFile(file));
+          await meshRef.current.sendMse(
+            meta,
+            fragmentFile(file, { startTime, signal: ctl.signal }),
+            { signal: ctl.signal }
+          );
           sent = true;
         } catch (e) {
           if (String(e?.message || e).startsWith('文件分片失败')) {
@@ -48,10 +61,39 @@ export default function FileShare({ meshRef, progress, onPick, onClear }) {
       }
       if (!sent) await meshRef.current.sendStream(meta, readStream(file));
     } catch (e) {
-      setError(String(e?.message || e));
+      if (!ctl.signal.aborted) setError(String(e?.message || e));
     } finally {
-      setSending(false);
+      if (abortRef.current === ctl) {
+        abortRef.current = null;
+        setSending(false);
+      }
     }
+  }
+
+  useEffect(() => {
+    if (!transferRef) return;
+    transferRef.current = {
+      restart: (time) => {
+        if (Math.abs(time - lastStartRef.current) < 45) return;
+        window.__p2pDebug = window.__p2pDebug || {};
+        window.__p2pDebug.seekRestart = (window.__p2pDebug.seekRestart || 0) + 1;
+        if (!currentRef.current || !canFragment(currentRef.current.file)) return;
+        clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = setTimeout(() => startTransfer(time), 300);
+      }
+    };
+    return () => {
+      transferRef.current = null;
+    };
+  }, [transferRef]);
+
+  function onFile(event) {
+    const file = event.target.files?.[0];
+    if (!file || !meshRef.current) return;
+    const meta = { file, name: file.name, mime: file.type || 'video/mp4', size: file.size };
+    onPick(meta);
+    currentRef.current = { file, meta };
+    startTransfer(0);
   }
 
   return (

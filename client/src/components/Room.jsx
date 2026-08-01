@@ -24,6 +24,7 @@ export default function Room({ session, onLeave }) {
   const [toast, setToast] = useState('');
   const [progress, setProgress] = useState(() => new Map());
   const [receiving, setReceiving] = useState(null);
+  const [camsVisible, setCamsVisible] = useState(true);
 
   const videoRef = useRef(null);
   const meshRef = useRef(null);
@@ -31,6 +32,7 @@ export default function Room({ session, onLeave }) {
   const fileBuffersRef = useRef(new Map());
   const isHostRef = useRef(session.isHost);
   const mediaStateRef = useRef({ playing: false, time: 0 });
+  const transferRef = useRef(null);
 
   useEffect(() => {
     isHostRef.current = isHost;
@@ -106,6 +108,12 @@ export default function Room({ session, onLeave }) {
         window.__p2pDebug.lastMetaMode = meta.mode;
         window.__p2pDebug.lastMetaMuted = !!meta.muted;
         if (meta.mode === 'mse') {
+          for (const [fid, oldBuf] of fileBuffersRef.current) {
+            if (oldBuf.mode === 'mse') {
+              oldBuf.player?.destroy?.();
+              fileBuffersRef.current.delete(fid);
+            }
+          }
           buf.mode = 'mse';
           buf.parts = [];
           mseFlowRef.current = { fileId: meta.fileId };
@@ -213,10 +221,9 @@ export default function Room({ session, onLeave }) {
       if (!f.fileId) return;
       const buf = fileBuffersRef.current.get(f.fileId);
       const ahead = buf?.player?.getAhead?.() ?? -1;
-      if (ahead < 0) return;
       let want = null;
       if (ahead > 45) want = 'pause';
-      else if (ahead < 15) want = 'resume';
+      else want = 'resume';
       if (want && want !== flowSentRef.current) {
         flowSentRef.current = want;
         socket.emit('fileFlow', { fileId: f.fileId, running: want !== 'pause' });
@@ -373,17 +380,22 @@ export default function Room({ session, onLeave }) {
         <span className="actions">
           <button onClick={toggleCam}>{camOn ? '关摄像头' : '开摄像头'}</button>
           <button onClick={toggleMic}>{micOn ? '静音' : '开麦'}</button>
+          <button onClick={() => setCamsVisible((v) => !v)}>
+            {camsVisible ? '隐藏视频画面' : '显示视频画面'}
+          </button>
           <button className="danger" onClick={leave}>
             退出
           </button>
         </span>
       </header>
-      <PeerGrid
-        localStream={localStream}
-        remoteStreams={remoteStreams}
-        peerNames={peers}
-      />
       <div className="stage">
+        <PeerGrid
+          localStream={localStream}
+          remoteStreams={remoteStreams}
+          peerNames={peers}
+          visible={camsVisible}
+          onToggle={() => setCamsVisible((v) => !v)}
+        />
         <VideoPlayer
           videoRef={videoRef}
           src={videoSrc}
@@ -393,12 +405,17 @@ export default function Room({ session, onLeave }) {
           receiving={receiving}
           onPlay={() => sendMedia({ type: 'play', time: videoRef.current.currentTime })}
           onPause={() => sendMedia({ type: 'pause', time: videoRef.current.currentTime })}
-          onSeek={() => sendMedia({ type: 'seek', time: videoRef.current.currentTime })}
+          onSeek={() => {
+            const time = videoRef.current.currentTime;
+            sendMedia({ type: 'seek', time });
+            transferRef.current?.restart?.(time);
+          }}
         />
         {isHost && (
           <FileShare
             meshRef={meshRef}
             progress={progress}
+            transferRef={transferRef}
             onPick={(meta) =>
               setVideoSrc((old) => {
                 if (old) URL.revokeObjectURL(old);

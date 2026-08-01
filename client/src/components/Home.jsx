@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getSocket } from '../lib/socket.js';
 
 export default function Home({ onJoined }) {
   const socket = getSocket();
   const [name, setName] = useState('');
-  const [roomCode, setRoomCode] = useState('');
+  const [roomCodeLen, setRoomCodeLen] = useState(0);
   const [error, setError] = useState('');
+  const roomCodeRef = useRef(null);
+  const composingRef = useRef(false);
 
   useEffect(() => {
     const handleJoined = (data) => onJoined(data);
@@ -23,7 +25,16 @@ export default function Home({ onJoined }) {
   }
 
   function join() {
-    socket.emit('joinRoom', { roomId: roomCode.trim().toUpperCase(), name: name.trim() || '匿名' });
+    const code = (roomCodeRef.current?.value || '').trim().toUpperCase().slice(0, 5);
+    socket.emit('joinRoom', { roomId: code, name: name.trim() || '匿名' });
+  }
+
+  function normalizeRoomCode() {
+    const el = roomCodeRef.current;
+    if (!el) return;
+    const v = el.value.toUpperCase().slice(0, 5);
+    if (el.value !== v) el.value = v;
+    setRoomCodeLen(v.length);
   }
 
   return (
@@ -37,12 +48,25 @@ export default function Home({ onJoined }) {
         </label>
         <div className="row">
           <input
-            value={roomCode}
-            onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+            id="room-code"
+            ref={roomCodeRef}
+            onChange={(e) => {
+              if (composingRef.current) return;
+              normalizeRoomCode();
+            }}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              normalizeRoomCode();
+            }}
+            onBlur={normalizeRoomCode}
             placeholder="输入房间号加入"
-            maxLength={5}
+            autoComplete="off"
+            autoCapitalize="characters"
           />
-          <button onClick={join} disabled={roomCode.length < 5}>
+          <button onClick={join} disabled={roomCodeLen < 5}>
             加入
           </button>
         </div>

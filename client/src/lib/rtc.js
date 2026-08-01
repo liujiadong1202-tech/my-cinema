@@ -198,14 +198,16 @@ export class MeshManager {
     }
   }
 
-  async sendMse({ name, mime, size }, fragmenter) {
+  async sendMse({ name, mime, size }, fragmenter, { signal } = {}) {
     const fileId = uuid();
     const ids = [...this.peers.keys()];
     await this.waitChannels(ids);
+    this.setFlow(false);
     let metaSent = false;
     let sent = 0;
     try {
       for await (const item of fragmenter) {
+        if (signal?.aborted) return fileId;
         if (item.kind === 'ready') {
           metaSent = true;
           for (const id of ids) {
