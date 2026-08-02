@@ -2,6 +2,15 @@ const ICE_SERVERS = {
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
 };
 
+const mediaSourceCodec = (codec) => {
+  const Ctor = window.ManagedMediaSource || window.MediaSource;
+  try {
+    return !!Ctor?.isTypeSupported?.(`video/mp4; codecs="${codec}"`);
+  } catch {
+    return false;
+  }
+};
+
 const FRAME_SIZE = 64 * 1024;
 
 const uuid = () =>
@@ -10,7 +19,7 @@ const uuid = () =>
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 export class MeshManager {
-  constructor({ signal, onRemoteStream, onFileMeta, onFileChunk, onFileDone, onProgress, onSync }) {
+  constructor({ signal, onRemoteStream, onFileMeta, onFileChunk, onFileDone, onProgress, onSync, onAudioInit, onAudioChunk }) {
     this.signal = signal;
     this.onRemoteStream = onRemoteStream;
     this.onFileMeta = onFileMeta;
@@ -18,10 +27,13 @@ export class MeshManager {
     this.onFileDone = onFileDone;
     this.onProgress = onProgress;
     this.onSync = onSync;
+    this.onAudioInit = onAudioInit;
+    this.onAudioChunk = onAudioChunk;
     this.localStream = null;
     this.peers = new Map();
     this.flowRef = { paused: false };
     this.mseSupported = true;
+    this.signalQueue = new Map();
   }
 
   setFlow(paused) {
@@ -34,21 +46,22 @@ export class MeshManager {
     }
   }
 
+  addLocalTracks(id) {
+    const peer = this.peers.get(id);
+    if (!peer || !this.localStream) return false;
+    if (peer.pc.getSenders().some((s) => s.track)) return false;
+    this.localStream.getTracks().forEach((track) => peer.pc.addTrack(track, this.localStream));
+    return true;
+  }
+
   setLocalStream(stream) {
     this.localStream = stream;
     const pending = [];
     for (const [id, peer] of this.peers.entries()) {
-      if (peer.pc.getSenders().length === 0 && stream) {
-        stream.getTracks().forEach((track) => peer.pc.addTrack(track, stream));
-        pending.push([id, peer]);
-      }
+      if (this.addLocalTracks(id)) pending.push([id, peer]);
     }
     for (const [id, peer] of pending) {
-      if (peer.initiator) {
-        this.sendOffer(id);
-      } else {
-        this.signal(id, { type: 'renegotiate' });
-      }
+      this.sendOffer(id);
     }
   }
 
@@ -56,6 +69,10 @@ export class MeshManager {
     const peer = this.peers.get(id);
     if (!peer) return;
     if (peer.negotiating) {
+      peer.needRenegotiation = true;
+      return;
+    }
+    if (peer.pc.signalingState !== 'stable') {
       peer.needRenegotiation = true;
       return;
     }
@@ -78,7 +95,7 @@ export class MeshManager {
   async connect(id, isInitiator) {
     if (this.peers.has(id)) return this.peers.get(id).pc;
     const pc = new RTCPeerConnection(ICE_SERVERS);
-    if (this.localStream) {
+    if (this.localStream && isInitiator) {
       this.localStream.getTracks().forEach((track) => pc.addTrack(track, this.localStream));
     }
     const peer = { pc, channels: {}, initiator: isInitiator, negotiating: false, needRenegotiation: false };
@@ -91,6 +108,7 @@ export class MeshManager {
     pc.onconnectionstatechange = () => {
       if (['failed', 'closed'].includes(pc.connectionState)) {
         this.peers.delete(id);
+        this.signalQueue.delete(id);
       }
     };
 
@@ -124,11 +142,16 @@ export class MeshManager {
       const msg = JSON.parse(data);
       if (msg.type === 'hello') return;
       if (msg.type === 'capReq') {
-        this.sendSync(id, { type: 'cap', mse: !!this.mseSupported });
+        this.sendSync(id, {
+          type: 'cap',
+          mse: !!this.mseSupported,
+          ac3: mediaSourceCodec('ac-3'),
+          eac3: mediaSourceCodec('ec-3')
+        });
         return;
       }
       if (msg.type === 'cap') {
-        this.peers.get(id)?.capAnswer?.(!!msg.mse);
+        this.peers.get(id)?.capAnswer?.(msg);
         return;
       }
       this.onSync?.(id, msg);
@@ -137,29 +160,42 @@ export class MeshManager {
     }
   }
 
-  async checkPeersMse() {
+  async requestCaps() {
     const ids = [...this.peers.keys()];
-    if (!ids.length) return false;
-    const answers = await Promise.all(
+    if (!ids.length) return [];
+    return Promise.all(
       ids.map(
         (id) =>
           new Promise((resolve) => {
             const peer = this.peers.get(id);
-            if (!peer) return resolve(false);
+            if (!peer) return resolve({});
             const timer = setTimeout(() => {
               if (peer.capAnswer) peer.capAnswer = null;
-              resolve(false);
+              resolve({});
             }, 3000);
-            peer.capAnswer = (mse) => {
+            peer.capAnswer = (caps) => {
               clearTimeout(timer);
               peer.capAnswer = null;
-              resolve(mse);
+              resolve(caps || {});
             };
             this.sendSync(id, { type: 'capReq' });
           })
       )
     );
-    return answers.every(Boolean);
+  }
+
+  async checkPeersMse() {
+    const caps = await this.requestCaps();
+    return caps.length > 0 && caps.every((c) => c && c.mse);
+  }
+
+  async checkPeersAudio() {
+    const caps = await this.requestCaps();
+    const all = (k) => caps.length > 0 && caps.every((c) => c && c[k]);
+    const res = { ac3: all('ac3'), eac3: all('eac3') };
+    const dbg = (window.__p2pDebug = window.__p2pDebug || {});
+    dbg.peerAudioCaps = res;
+    return res;
   }
 
   handleFile(id, data) {
@@ -168,7 +204,9 @@ export class MeshManager {
     const header = JSON.parse(new TextDecoder().decode(data.slice(1, 1 + headerLen)));
     const payload = data.slice(1 + headerLen);
     if (header.type === 'meta') this.onFileMeta?.(id, header);
+    else if (header.type === 'chunk' && header.sub === 'audio') this.onAudioChunk?.(id, header.fileId, payload, !!header.last);
     else if (header.type === 'chunk') this.onFileChunk?.(id, header.fileId, header.index, payload, !!header.last);
+    else if (header.type === 'audioInit') this.onAudioInit?.(id, header);
     else if (header.type === 'done') this.onFileDone?.(id, header.fileId);
   }
 
@@ -215,12 +253,13 @@ export class MeshManager {
     return fileId;
   }
 
-  async sendBuffer(ids, fileId, buffer, markLast) {
+  async sendBuffer(ids, fileId, buffer, markLast, sub) {
     let index = 0;
     let offset = 0;
     while (offset < buffer.byteLength) {
       const end = Math.min(offset + FRAME_SIZE, buffer.byteLength);
       const header = { type: 'chunk', fileId, index, last: false };
+      if (sub) header.sub = sub;
       if (markLast && end >= buffer.byteLength) header.last = true;
       const frame = buffer.slice(offset, end);
       for (const id of ids) {
@@ -237,14 +276,53 @@ export class MeshManager {
     this.setFlow(false);
     let metaSent = false;
     let sent = 0;
+    let aBatch = { bytes: [], pts: [], sizes: [], count: 0, byteLen: 0 };
+    const flushAudio = async () => {
+      if (!aBatch.count) return;
+      const total = aBatch.byteLen;
+      const payload = new Uint8Array(1 + 4 + aBatch.count * 4 + aBatch.count * 8 + total);
+      const dv = new DataView(payload.buffer);
+      dv.setUint8(0, 0xff);
+      dv.setUint32(1, aBatch.count, true);
+      let off = 5;
+      for (const s of aBatch.sizes) {
+        dv.setUint32(off, s, true);
+        off += 4;
+      }
+      for (const p of aBatch.pts) {
+        dv.setFloat64(off, p, true);
+        off += 8;
+      }
+      for (const b of aBatch.bytes) {
+        payload.set(b, off);
+        off += b.byteLength;
+      }
+      await this.sendBuffer(ids, fileId, payload.buffer, true, 'audio');
+      aBatch = { bytes: [], pts: [], sizes: [], count: 0, byteLen: 0 };
+    };
     try {
       for await (const item of fragmenter) {
-        if (signal?.aborted) return fileId;
+        if (signal?.aborted) {
+          await flushAudio();
+          return fileId;
+        }
         if (item.kind === 'ready') {
           metaSent = true;
           for (const id of ids) {
             this.sendFramed(id, { type: 'meta', fileId, name, size, mime, mode: 'mse', codec: item.codec, muted: !!item.muted }, null);
           }
+        } else if (item.kind === 'audioInit') {
+          await flushAudio();
+          for (const id of ids) {
+            this.sendFramed(id, { type: 'audioInit', fileId, codec: item.codec, timescale: item.timescale }, null);
+          }
+        } else if (item.kind === 'audioSample') {
+          aBatch.bytes.push(item.data);
+          aBatch.pts.push(item.pts);
+          aBatch.sizes.push(item.data.byteLength);
+          aBatch.byteLen += item.data.byteLength;
+          aBatch.count++;
+          if (aBatch.count >= 128 || aBatch.byteLen >= 48 * 1024) await flushAudio();
         } else if (item.kind === 'init') {
           await this.sendBuffer(ids, fileId, item.buffer, true);
         } else if (item.kind === 'segment') {
@@ -255,9 +333,11 @@ export class MeshManager {
         }
       }
     } catch (e) {
+      await flushAudio().catch(() => {});
       if (!metaSent) throw new Error(`文件分片失败: ${e?.message || e}`);
       throw e;
     }
+    await flushAudio();
     if (!metaSent) throw new Error('文件分片失败: 无法解析该 MP4 文件');
     for (const id of ids) {
       this.sendFramed(id, { type: 'done', fileId }, null);
@@ -285,7 +365,16 @@ export class MeshManager {
     channel.send(framed.buffer);
   }
 
-  async handleSignal(id, data) {
+  handleSignal(id, data) {
+    const prev = this.signalQueue.get(id) || Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(() => this.processSignal(id, data))
+      .catch((e) => console.warn('[rtc] signal failed:', e?.message));
+    this.signalQueue.set(id, run);
+  }
+
+  async processSignal(id, data) {
     try {
       const pc = this.peers.has(id) ? this.peers.get(id).pc : await this.connect(id, false);
       if (data.type === 'ice') {
@@ -293,12 +382,30 @@ export class MeshManager {
       } else if (data.type === 'renegotiate') {
         this.sendOffer(id);
       } else if (data.type === 'offer') {
+        if (pc.signalingState === 'have-local-offer') {
+          try {
+            await pc.setLocalDescription({ type: 'rollback' });
+          } catch {
+            // ignore
+          }
+        }
         await pc.setRemoteDescription(data.sdp);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         this.signal(id, { type: 'answer', sdp: answer });
+        const peer = this.peers.get(id);
+        const added = this.addLocalTracks(id);
+        if (peer && (added || peer.needRenegotiation)) {
+          peer.needRenegotiation = false;
+          this.sendOffer(id);
+        }
       } else if (data.type === 'answer') {
         await pc.setRemoteDescription(data.sdp);
+        const peer = this.peers.get(id);
+        if (peer?.needRenegotiation) {
+          peer.needRenegotiation = false;
+          this.sendOffer(id);
+        }
       }
     } catch (e) {
       console.warn('[rtc] signal failed:', e?.message);

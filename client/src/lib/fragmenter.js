@@ -36,7 +36,7 @@ async function findMoov(file) {
   return best;
 }
 
-export async function* fragmentFile(file, { startTime = 0, signal } = {}) {
+export async function* fragmentFile(file, { startTime = 0, signal, audioCaps = {} } = {}) {
   const mp4box = createFile();
   const queue = [];
   let waiter = null;
@@ -71,10 +71,27 @@ export async function* fragmentFile(file, { startTime = 0, signal } = {}) {
       parseError = new Error('MP4 中没有视频轨道');
       return;
     }
-    const supportedAudio = audioTracks.filter((t) => t.codec && t.codec.startsWith('mp4a'));
+    const supportedAudio = audioTracks.filter((t) => {
+      if (!t.codec) return false;
+      if (t.codec.startsWith('mp4a')) return true;
+      if (t.codec.startsWith('ac-3') && audioCaps.ac3) return true;
+      if (t.codec.startsWith('ec-3') && audioCaps.eac3) return true;
+      return false;
+    });
     const segTracks = [...videoTracks, ...supportedAudio];
     const codec = `video/mp4; codecs="${segTracks.map((t) => t.codec).join(',')}"`;
     const muted = audioTracks.length > 0 && supportedAudio.length === 0;
+    const unsupportedAudio = audioTracks.filter((t) => !supportedAudio.includes(t));
+    if (muted && unsupportedAudio.length) {
+      const at = unsupportedAudio[0];
+      mp4box.onSamples = (id, user, s) => {
+        const ts = at.timescale || 1;
+        for (const sm of s) {
+          emit({ kind: 'audioSample', data: new Uint8Array(sm.data), pts: sm.cts / ts });
+        }
+      };
+      mp4box.setExtractionOptions(at.id, undefined, { nbSamples: 1 });
+    }
     mp4box.onSegment = (id, user, buffer, sampleNumber) => {
       emit({ kind: 'segment', buffer });
       try {
@@ -100,6 +117,10 @@ export async function* fragmentFile(file, { startTime = 0, signal } = {}) {
     started = true;
     emit({ kind: 'ready', codec, muted });
     emit({ kind: 'init', buffer: initSeg.buffer });
+    if (muted && unsupportedAudio.length) {
+      const at = unsupportedAudio[0];
+      emit({ kind: 'audioInit', codec: at.codec, timescale: at.timescale || 48000 });
+    }
     if (startTime > 0) {
       window.__p2pDebug = window.__p2pDebug || {};
       window.__p2pDebug.fragSeek = (window.__p2pDebug.fragSeek || 0) + 1;

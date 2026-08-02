@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSocket } from '../lib/socket.js';
 import { MeshManager } from '../lib/rtc.js';
 import { createMsePlayer } from '../lib/msePlayer.js';
+import { createAudioPlayer } from '../lib/audioPlayer.js';
 import { swProxyInit, swProxyChunk, swProxyDone, swProxyReset, swProxyUrl, waitSwProxyReady } from '../lib/swProxy.js';
 import PeerGrid from './PeerGrid.jsx';
 import VideoPlayer from './VideoPlayer.jsx';
@@ -49,6 +50,7 @@ export default function Room({ session, onLeave }) {
   const mediaStateRef = useRef({ playing: false, time: 0 });
   const transferRef = useRef(null);
   const proxyFileIdRef = useRef(null);
+  const audioPlayerRef = useRef(null);
 
   const startSwProxy = useCallback((buf, meta) => {
     buf.mode = 'sw-proxy';
@@ -156,14 +158,21 @@ export default function Room({ session, onLeave }) {
           for (const [fid, oldBuf] of fileBuffersRef.current) {
             if (oldBuf.mode === 'mse') {
               oldBuf.player?.destroy?.();
+              oldBuf.audio?.destroy?.();
               fileBuffersRef.current.delete(fid);
             }
           }
+          audioPlayerRef.current?.destroy?.();
+          audioPlayerRef.current = null;
           buf.mode = 'mse';
           buf.parts = [];
           mseFlowRef.current = { fileId: meta.fileId };
           flowSentRef.current = null;
           buf.player = createMsePlayer(videoRef.current, meta.codec);
+          if (meta.muted) {
+            buf.audio = createAudioPlayer({ video: videoRef.current });
+            audioPlayerRef.current = buf.audio;
+          }
           buf.player.on('error', (e) => {
             const message = `MSE 播放错误: ${e?.message || '未知'}（该视频的编码可能不被浏览器支持）`;
             console.error('[mse]', message);
@@ -176,7 +185,7 @@ export default function Room({ session, onLeave }) {
             setMseReady(true);
             applyStoredState(videoRef.current);
           });
-          if (meta.muted) setToast('该视频音频编码不受浏览器支持，已静音播放画面');
+          if (meta.muted) setToast('该音频编码将通过 WASM 解码播放');
         } else {
           if (!supportsMseVideo()) {
             startSwProxy(buf, meta);
@@ -228,6 +237,7 @@ export default function Room({ session, onLeave }) {
         if (buf.mode === 'mse') {
           buf.player.endOfStream();
           if (mseFlowRef.current.fileId === fileId) mseFlowRef.current.fileId = null;
+          buf.audio?.done?.();
           fileBuffersRef.current.delete(fileId);
           setReceiving(null);
           transferRef.current?.done?.();
@@ -251,7 +261,15 @@ export default function Room({ session, onLeave }) {
         fileBuffersRef.current.delete(fileId);
       },
       onProgress: (fileId, ratio) =>
-        setProgress((prev) => new Map(prev).set(fileId, ratio))
+        setProgress((prev) => new Map(prev).set(fileId, ratio)),
+      onAudioInit: (id, info) => {
+        const buf = fileBuffersRef.current.get(info.fileId);
+        if (buf?.audio) buf.audio.setInfo({ codec: info.codec, timescale: info.timescale });
+      },
+      onAudioChunk: (id, fileId, payload) => {
+        const buf = fileBuffersRef.current.get(fileId);
+        if (buf?.audio) buf.audio.pushBatch(payload);
+      }
     });
     meshRef.current = mesh;
     meshRef.current.mseSupported = supportsMseVideo();
@@ -518,6 +536,7 @@ export default function Room({ session, onLeave }) {
             className="tap-overlay"
             onClick={() => {
               setNeedsTap(false);
+              audioPlayerRef.current?.resume?.();
               videoRef.current?.play()?.catch(() => setNeedsTap(true));
             }}
           >
@@ -544,7 +563,21 @@ export default function Room({ session, onLeave }) {
             ['video readyState', videoRef.current ? videoRef.current.readyState : '无'],
             ['发送模式', window.__p2pDebug?.lastMetaMode || '未开始'],
             ['音轨 codec', window.__p2pDebug?.lastMetaCodec || '无'],
-            ['音频被静音', window.__p2pDebug?.lastMetaMuted ? '✓ 是(被丢弃)' : '✗ 否'],
+            ['音频被静音', window.__p2pDebug?.lastMetaMuted ? '✓ 是(走 WebAudio)' : '✗ 否'],
+            [
+              'WebAudio 解码',
+              (() => {
+                const a = window.__p2pDebug?.audioPlayer?.stats;
+                return a ? `已解 ${a.decoded} 帧 / 排程 ${a.scheduled} / 丢弃 ${a.dropped} / 重同步 ${a.resync} / 错误 ${a.errors}` : '未启用';
+              })()
+            ],
+            [
+              '成员 AC-3 支持',
+              (() => {
+                const c = window.__p2pDebug?.peerAudioCaps;
+                return c ? `${c.ac3 ? '✓' : '✗'} ac-3 · ${c.eac3 ? '✓' : '✗'} ec-3` : '未协商';
+              })()
+            ],
             [
               'MMS AC-3 支持',
               (() => {

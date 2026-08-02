@@ -3,6 +3,11 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rollupOptions: {
+      external: ['/ac3-mod.mjs']
+    }
+  },
   server: {
     host: true,
     port: 5173,

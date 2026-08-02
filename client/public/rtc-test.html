@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>rtc-negotiation-test</title>
+</head>
+<body>
+<pre id="out"></pre>
+<script type="module">
+import { MeshManager } from '/src/lib/rtc.js';
+
+const out = document.getElementById('out');
+function log(s) {
+  out.textContent += s + '\n';
+  console.log('[test]', s);
+}
+const origWarn = console.warn.bind(console);
+const origError = console.error.bind(console);
+console.warn = (...a) => { log('WARN: ' + a.map(String).join(' ')); origWarn(...a); };
+console.error = (...a) => { log('ERROR: ' + a.map(String).join(' ')); origError(...a); };
+
+function makeStream() {
+  const stream = new MediaStream();
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 240;
+    const c = canvas.getContext('2d');
+    c.fillStyle = 'red';
+    c.fillRect(0, 0, 320, 240);
+    canvas.captureStream(10).getVideoTracks().forEach((t) => stream.addTrack(t));
+    log('made video track');
+  } catch (e) {
+    log('video track error: ' + e.message);
+  }
+  try {
+    const ac = new AudioContext();
+    const dest = ac.createMediaStreamDestination();
+    const osc = ac.createOscillator();
+    osc.connect(dest);
+    osc.start();
+    dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+    log('made audio track');
+  } catch (e) {
+    log('audio track error: ' + e.message);
+  }
+  return stream;
+}
+
+function peerState(name, pc) {
+  const senders = pc.getSenders().map((s) => s.track?.kind).filter(Boolean).join(',');
+  const receivers = pc.getReceivers().filter((r) => r.track && r.track.kind).map((r) => r.track.kind + (r.track.muted ? '(m)' : '')).join(',');
+  return `${name} signaling=${pc.signalingState} conn=${pc.connectionState} senders=[${senders}] remote=[${receivers}]`;
+}
+
+const hostStream = makeStream();
+const guestStream = makeStream();
+
+let host, guest;
+const route = {};
+const tx = (from, data, toCb) => {
+  log(`signal ${from}-> ${data.type}`);
+  toCb(data);
+};
+route.toGuest = (data) => tx('HOST', data, (d) => guest.handleSignal('host', d));
+route.toHost = (data) => tx('GUEST', data, (d) => host.handleSignal('guest', d));
+
+host = new MeshManager({
+  signal: (to, data) => route.toGuest(data),
+  onRemoteStream: (id, stream) => log('HOST onRemoteStream: ' + stream.getTracks().map((t) => t.kind).join(',')),
+  onFileMeta: () => {}, onFileChunk: () => {}, onFileDone: () => {}, onProgress: () => {}, onSync: () => {}
+});
+guest = new MeshManager({
+  signal: (to, data) => route.toHost(data),
+  onRemoteStream: (id, stream) => log('GUEST onRemoteStream: ' + stream.getTracks().map((t) => t.kind).join(',')),
+  onFileMeta: () => {}, onFileChunk: () => {}, onFileDone: () => {}, onProgress: () => {}, onSync: () => {}
+});
+
+// Host has stream ready, connects as initiator.
+host.setLocalStream(hostStream);
+await host.connect('guest', true);
+log('host connect done');
+log(peerState('HOST', host.peers.get('guest').pc));
+log(peerState('GUEST', guest.peers.get('host').pc));
+
+// Guest's camera stream resolves LATE (after connection), simulating real usage.
+setTimeout(() => {
+  log('--- guest stream becomes ready ---');
+  guest.setLocalStream(guestStream);
+  log(peerState('HOST', host.peers.get('guest').pc));
+  log(peerState('GUEST', guest.peers.get('host').pc));
+}, 1500);
+
+setTimeout(() => {
+  const hpc = host.peers.get('guest').pc;
+  const gpc = guest.peers.get('host').pc;
+  log('--- final (4.5s) ---');
+  log(peerState('HOST', hpc));
+  log(peerState('GUEST', gpc));
+}, 4500);
+
+setTimeout(() => {
+  const hpc = host.peers.get('guest').pc;
+  const gpc = guest.peers.get('host').pc;
+  log('--- final (7s) ---');
+  log(peerState('HOST', hpc));
+  log(peerState('GUEST', gpc));
+  const hRemote = hpc.getReceivers().filter((r) => r.track && r.track.kind).length;
+  const gRemote = gpc.getReceivers().filter((r) => r.track && r.track.kind).length;
+  const pass = hRemote >= 2 && gRemote >= 2;
+  log('HOST remote tracks: ' + hRemote);
+  log('GUEST remote tracks: ' + gRemote);
+  log('RESULT: ' + (pass ? 'PASS' : 'FAIL'));
+  document.title = 'DONE';
+  const t = setTimeout(() => {}, 5000);
+}, 7000);
+</script>
+</body>
+</html>

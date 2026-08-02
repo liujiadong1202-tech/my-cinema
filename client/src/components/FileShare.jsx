@@ -48,9 +48,10 @@ export default function FileShare({ meshRef, progress, onPick, onClear, transfer
       let sent = false;
       if (canFragment(file) && (await meshRef.current.checkPeersMse())) {
         try {
+          const audioCaps = await meshRef.current.checkPeersAudio();
           await meshRef.current.sendMse(
             meta,
-            fragmentFile(file, { startTime, signal: ctl.signal }),
+            fragmentFile(file, { startTime, signal: ctl.signal, audioCaps }),
             { fileId, signal: ctl.signal }
           );
           sent = true;
