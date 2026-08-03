@@ -6,7 +6,6 @@ services:
     rootDir: server
     buildCommand: npm install
     startCommand: node src/index.js
-    healthCheckPath: /healthz
     envVars:
       - key: NODE_VERSION
         value: 20
