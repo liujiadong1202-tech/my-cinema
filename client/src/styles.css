@@ -333,10 +333,50 @@ button:disabled {
 }
 
 .volume {
+  width: 120px;
+}
+
+.player-controls {
   position: absolute;
+  left: 12px;
   right: 12px;
   bottom: 8px;
-  width: 120px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.progress-readonly {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.25);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: #4f9dff;
+  transition: width 0.25s linear;
+}
+
+.fullscreen-btn {
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fullscreen-btn:hover {
+  background: rgba(0, 0, 0, 0.75);
 }
 
 .tap-overlay {
@@ -385,25 +425,4 @@ button:disabled {
 
 .file-share input[type='file'] {
   display: none;
-}
-
-.progress {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.8rem;
-  min-width: 160px;
-}
-
-.bar {
-  flex: 1;
-  height: 6px;
-  background: #2a2e3b;
-  border-radius: 3px;
-  overflow: hidden;
-}
-
-.bar div {
-  height: 100%;
-  background: #6c5ce7;
 }

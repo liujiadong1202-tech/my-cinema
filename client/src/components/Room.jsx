@@ -37,7 +37,6 @@ export default function Room({ session, onLeave }) {
   const [mseError, setMseError] = useState('');
   const [needsTap, setNeedsTap] = useState(false);
   const [toast, setToast] = useState('');
-  const [progress, setProgress] = useState(() => new Map());
   const [receiving, setReceiving] = useState(null);
   const [camsVisible, setCamsVisible] = useState(true);
   const [showDbg, setShowDbg] = useState(false);
@@ -49,6 +48,7 @@ export default function Room({ session, onLeave }) {
   const isHostRef = useRef(session.isHost);
   const mediaStateRef = useRef({ playing: false, time: 0 });
   const transferRef = useRef(null);
+  const currentFileRef = useRef(null);
   const proxyFileIdRef = useRef(null);
   const audioPlayerRef = useRef(null);
 
@@ -260,8 +260,6 @@ export default function Room({ session, onLeave }) {
         setToast(`已接收「${buf.meta?.name || fileId}」`);
         fileBuffersRef.current.delete(fileId);
       },
-      onProgress: (fileId, ratio) =>
-        setProgress((prev) => new Map(prev).set(fileId, ratio)),
       onAudioInit: (id, info) => {
         const buf = fileBuffersRef.current.get(info.fileId);
         if (buf?.audio) buf.audio.setInfo({ codec: info.codec, timescale: info.timescale });
@@ -325,6 +323,10 @@ export default function Room({ session, onLeave }) {
       setPeers((prev) => new Map(prev).set(id, name));
       meshRef.current?.connect(id, true).catch(() => {});
       socket.emit('syncRequest');
+      if (isHostRef.current && currentFileRef.current && transferRef.current) {
+        const time = videoRef.current?.currentTime || 0;
+        transferRef.current.retransmit([id], time);
+      }
     }
     function onPeerLeft({ id }) {
       setPeers((prev) => {
@@ -524,7 +526,6 @@ export default function Room({ session, onLeave }) {
         {isHost && (
           <FileShare
             meshRef={meshRef}
-            progress={progress}
             transferRef={transferRef}
             onPick={(meta) =>
               setVideoSrc((old) => {
@@ -532,12 +533,16 @@ export default function Room({ session, onLeave }) {
                 return URL.createObjectURL(meta.file);
               })
             }
-            onClear={() =>
+            onFileReady={(meta) => {
+              currentFileRef.current = meta;
+            }}
+            onClear={() => {
+              currentFileRef.current = null;
               setVideoSrc((old) => {
                 if (old) URL.revokeObjectURL(old);
                 return null;
-              })
-            }
+              });
+            }}
           />
         )}
         {needsTap && (

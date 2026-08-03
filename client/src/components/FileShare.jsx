@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { fragmentFile, canFragment } from '../lib/fragmenter.js';
 
-export default function FileShare({ meshRef, progress, onPick, onClear, transferRef }) {
-  const [sending, setSending] = useState(false);
+export default function FileShare({ meshRef, onPick, onClear, transferRef, onFileReady }) {
   const [error, setError] = useState('');
   const abortRef = useRef(null);
   const currentRef = useRef(null);
   const restartTimerRef = useRef(null);
   const lastStartRef = useRef(0);
-  const activeIdRef = useRef(null);
+  const pendingIdsRef = useRef([]);
 
-  async function startTransfer(startTime = 0) {
+  async function startTransfer(startTime = 0, onlyIds) {
     lastStartRef.current = startTime;
     const { file, meta } = currentRef.current || {};
     if (!file || !meshRef.current) return;
@@ -20,29 +19,28 @@ export default function FileShare({ meshRef, progress, onPick, onClear, transfer
     }
     const ctl = new AbortController();
     abortRef.current = ctl;
-    setSending(true);
     setError('');
-    const fileId = crypto.randomUUID();
-    activeIdRef.current = fileId;
     try {
       if (!canFragment(file)) {
         throw new Error('仅支持 MP4/MOV 视频文件（不支持整文件传输）');
       }
-      if (!(await meshRef.current.checkPeersMse())) {
+      const ids = onlyIds && onlyIds.length ? onlyIds.filter((id) => meshRef.current.peers.has(id)) : [...meshRef.current.peers.keys()];
+      if (!ids.length) return;
+      await meshRef.current.waitChannels(ids);
+      if (!(await meshRef.current.checkPeersMse(ids))) {
         throw new Error('有成员不支持边传边看（MSE），无法传输视频');
       }
-      const audioCaps = await meshRef.current.checkPeersAudio();
+      const audioCaps = await meshRef.current.checkPeersAudio(ids);
       await meshRef.current.sendMse(
         meta,
         fragmentFile(file, { startTime, signal: ctl.signal, audioCaps }),
-        { fileId, signal: ctl.signal }
+        { fileId: crypto.randomUUID(), signal: ctl.signal, onlyIds: ids }
       );
     } catch (e) {
       if (!ctl.signal.aborted) setError(String(e?.message || e));
     } finally {
       if (abortRef.current === ctl) {
         abortRef.current = null;
-        setSending(false);
       }
     }
   }
@@ -58,9 +56,17 @@ export default function FileShare({ meshRef, progress, onPick, onClear, transfer
         clearTimeout(restartTimerRef.current);
         restartTimerRef.current = setTimeout(() => startTransfer(time), 300);
       },
-      done: () => {
-        activeIdRef.current = null;
-      }
+      retransmit: (newIds, time) => {
+        if (!currentRef.current || !newIds.length) return;
+        pendingIdsRef.current = [...new Set([...pendingIdsRef.current, ...newIds])];
+        clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = setTimeout(() => {
+          const ids = pendingIdsRef.current;
+          pendingIdsRef.current = [];
+          startTransfer(time, ids);
+        }, 300);
+      },
+      done: () => {}
     };
     return () => {
       transferRef.current = null;
@@ -73,18 +79,23 @@ export default function FileShare({ meshRef, progress, onPick, onClear, transfer
     const meta = { file, name: file.name, mime: file.type || 'video/mp4', size: file.size };
     onPick(meta);
     currentRef.current = { file, meta };
+    onFileReady?.(meta);
+    const peerIds = [...meshRef.current.peers.keys()];
+    if (!peerIds.length) {
+      setError('房间暂无其他成员，已选文件等待成员加入后自动传输');
+      return;
+    }
     startTransfer(0);
   }
 
   return (
     <div className="file-share">
       <label className="btn">
-        {sending ? '发送中…' : '📤 分享视频文件'}
+        📤 分享视频文件
         <input
           type="file"
           accept="video/*"
           onChange={onFile}
-          disabled={sending}
           onClick={(e) => {
             onClear();
             e.target.value = '';
@@ -92,15 +103,6 @@ export default function FileShare({ meshRef, progress, onPick, onClear, transfer
         />
       </label>
       {error && <span className="error">{error}</span>}
-      {activeIdRef.current &&
-        progress.get(activeIdRef.current) !== undefined && (
-          <div className="progress">
-            <span>{Math.round(progress.get(activeIdRef.current) * 100)}%</span>
-            <div className="bar">
-              <div style={{ width: `${progress.get(activeIdRef.current) * 100}%` }} />
-            </div>
-          </div>
-        )}
     </div>
   );
 }

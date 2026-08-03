@@ -184,8 +184,8 @@ export class MeshManager {
     }
   }
 
-  async requestCaps() {
-    const ids = [...this.peers.keys()];
+  async requestCaps(onlyIds) {
+    const ids = onlyIds && onlyIds.length ? onlyIds : [...this.peers.keys()];
     if (!ids.length) return [];
     return Promise.all(
       ids.map(
@@ -208,13 +208,13 @@ export class MeshManager {
     );
   }
 
-  async checkPeersMse() {
-    const caps = await this.requestCaps();
+  async checkPeersMse(onlyIds) {
+    const caps = await this.requestCaps(onlyIds);
     return caps.length > 0 && caps.every((c) => c && c.mse);
   }
 
-  async checkPeersAudio() {
-    const caps = await this.requestCaps();
+  async checkPeersAudio(onlyIds) {
+    const caps = await this.requestCaps(onlyIds);
     const all = (k) => caps.length > 0 && caps.every((c) => c && c[k]);
     const res = { ac3: all('ac3'), eac3: all('eac3') };
     const dbg = (window.__p2pDebug = window.__p2pDebug || {});
@@ -241,7 +241,8 @@ export class MeshManager {
 
   async waitChannels(ids) {
     const waitStart = Date.now();
-    while (ids.some((id) => this.peers.get(id)?.channels.file?.readyState !== 'open')) {
+    const open = (id, name) => this.peers.get(id)?.channels[name]?.readyState === 'open';
+    while (ids.some((id) => !open(id, 'sync') || !open(id, 'file'))) {
       if (Date.now() - waitStart > 20000) {
         throw new Error('等待成员连接超时，无法传输视频');
       }
@@ -294,10 +295,11 @@ export class MeshManager {
     }
   }
 
-  async sendMse({ name, mime, size }, fragmenter, { fileId = uuid(), signal } = {}) {
-    const ids = [...this.peers.keys()];
+  async sendMse({ name, mime, size }, fragmenter, { fileId = uuid(), signal, onlyIds } = {}) {
+    const ids = onlyIds && onlyIds.length ? onlyIds.filter((id) => this.peers.has(id)) : [...this.peers.keys()];
+    if (!ids.length) return fileId;
     await this.waitChannels(ids);
-    this.setFlow(false);
+    this.setFlow(false, onlyIds);
     let metaSent = false;
     let sent = 0;
     let aBatch = { bytes: [], pts: [], sizes: [], count: 0, byteLen: 0 };
