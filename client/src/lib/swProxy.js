@@ -41,11 +41,8 @@ export function swProxyReset(fileId) {
 }
 
 export function swProxyUrl(fileId) {
-  if (import.meta.env.DEV) {
-    const origin = window.location.origin;
-    return `${origin}/sw-proxy/${fileId}`;
-  }
-  return `/sw-proxy/${fileId}`;
+  const base = import.meta.env.BASE_URL;
+  return base + 'sw-proxy/' + fileId;
 }
 
 export async function waitSwProxyReady(timeout = 5000) {

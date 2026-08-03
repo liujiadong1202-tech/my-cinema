@@ -90,3 +90,26 @@ tools/cloudflared.exe tunnel --url http://localhost:3001
 > 发送端已支持 >1GB 大文件：按 8MB 块 FileReader 流式读取，再按 64KB 分帧发送，不一次性载入内存。
 > 注意：DataChannel 单帧上限约 256KB（浏览器限制），64KB 分帧是安全值。
 > 接收端（MSE 模式）：大视频不再吃满内存，边收边播，可立即观看。
+
+## 在线部署
+
+### 信令服务器 → Render（免费 Web Service）
+
+1. 推送代码到 GitHub（见下）
+2. Render Dashboard → **New → Blueprint**，选本仓库；Blueprint 会自动读取根目录 `render.yaml`，创建 `p2p-cinema-signaling` Web Service（Node 20，`server/` 为 rootDir）
+3. 创建后拿到服务 URL（形如 `https://p2p-cinema-signaling.onrender.com`），自带 HTTPS + WebSocket，免费实例闲置 15 分钟会休眠，冷启动约 1 分钟
+4. 健康检查：`GET https://<url>/healthz` 返回 `{"ok":true,...}`
+
+### 前端 → GitHub Pages
+
+1. 本仓库 Settings → Pages → Source 选 **GitHub Actions**（workflow 已配置 `.github/workflows/pages.yml`）
+2. 在仓库 Settings → Secrets and variables → Actions 添加 secret：
+   - `SIGNALING_URL` = Render 信令地址（如 `https://p2p-cinema-signaling.onrender.com`）
+3. 推送到 `main` 即自动构建 `client/dist`（base 已设为 `./`，兼容子路径）并发布到 `https://<user>.github.io/<repo>/`
+
+### 本地开发时指向 Render 信令（可选）
+
+```bash
+# client/.env.local
+VITE_SERVER_URL=https://p2p-cinema-signaling.onrender.com
+```

@@ -1,3 +1,4 @@
+import http from 'node:http';
 import { Server } from 'socket.io';
 
 const PORT = process.env.PORT || 3001;
@@ -5,8 +6,20 @@ const rooms = new Map();
 const users = new Map(); // deviceId -> { deviceId, nickname, sockets: Set<socketId> }
 const invites = new Map(); // token -> { from, to }
 
-const io = new Server(PORT, {
-  cors: { origin: '*' }
+const httpServer = http.createServer((req, res) => {
+  if (req.url === '/healthz') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, time: Date.now() }));
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+
+const io = new Server(httpServer, {
+  cors: { origin: '*' },
+  pingInterval: 25000,
+  pingTimeout: 20000
 });
 
 const ID_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -197,3 +210,5 @@ io.on('connection', (socket) => {
 });
 
 console.log(`[p2p-cinema] signaling server listening on :${PORT}`);
+
+httpServer.listen(PORT);

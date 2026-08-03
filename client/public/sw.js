@@ -1,5 +1,7 @@
 const CACHE = 'p2p-cinema-v2';
-const ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon.svg'];
+const SCOPE = self.registration ? self.registration.scope.replace(/\/$/, '') : '';
+const PROXY_PREFIX = SCOPE + '/sw-proxy/';
+const ASSETS = [SCOPE + '/', SCOPE + '/index.html', SCOPE + '/manifest.webmanifest', SCOPE + '/icons/icon.svg'];
 
 const FILE_BUFFERS = new Map();
 
@@ -78,12 +80,13 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  const match = url.pathname.match(/^\/sw-proxy\/([^/]+)$/);
-  if (match) {
-    const fileId = match[1];
-    console.log('[sw] fetch proxy', fileId, 'range=', event.request.headers.get('Range'));
-    event.respondWith(handleProxyRequest(event.request, fileId));
-    return;
+  if (url.origin === location.origin && url.pathname.startsWith(PROXY_PREFIX)) {
+    const fileId = url.pathname.slice(PROXY_PREFIX.length);
+    if (fileId) {
+      console.log('[sw] fetch proxy', fileId, 'range=', event.request.headers.get('Range'));
+      event.respondWith(handleProxyRequest(event.request, fileId));
+      return;
+    }
   }
 
   if (event.request.method !== 'GET') return;
@@ -96,7 +99,7 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(event.request).then((hit) => hit || caches.match('/index.html')))
+      .catch(() => caches.match(event.request).then((hit) => hit || caches.match(SCOPE + '/index.html')))
   );
 });
 

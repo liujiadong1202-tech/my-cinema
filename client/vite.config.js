@@ -2,7 +2,11 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig({
+  base: './',
   plugins: [react()],
+  define: {
+    __AC3_MODULE_URL__: JSON.stringify('ac3-mod.mjs')
+  },
   build: {
     rollupOptions: {
       external: ['/ac3-mod.mjs']
