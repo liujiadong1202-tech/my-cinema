@@ -1,26 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { fragmentFile, canFragment } from '../lib/fragmenter.js';
 
-const READ_SIZE = 8 * 1024 * 1024;
-
-function readSlice(file, start, end) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
-    reader.readAsArrayBuffer(file.slice(start, end));
-  });
-}
-
-async function* readStream(file) {
-  let offset = 0;
-  while (offset < file.size) {
-    const end = Math.min(offset + READ_SIZE, file.size);
-    yield await readSlice(file, offset, end);
-    offset = end;
-  }
-}
-
 export default function FileShare({ meshRef, progress, onPick, onClear, transferRef }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -45,25 +25,18 @@ export default function FileShare({ meshRef, progress, onPick, onClear, transfer
     const fileId = crypto.randomUUID();
     activeIdRef.current = fileId;
     try {
-      let sent = false;
-      if (canFragment(file) && (await meshRef.current.checkPeersMse())) {
-        try {
-          const audioCaps = await meshRef.current.checkPeersAudio();
-          await meshRef.current.sendMse(
-            meta,
-            fragmentFile(file, { startTime, signal: ctl.signal, audioCaps }),
-            { fileId, signal: ctl.signal }
-          );
-          sent = true;
-        } catch (e) {
-          if (String(e?.message || e).startsWith('文件分片失败')) {
-            console.warn('[share] 分片失败，回退为整文件传输:', e?.message || e);
-          } else {
-            throw e;
-          }
-        }
+      if (!canFragment(file)) {
+        throw new Error('仅支持 MP4/MOV 视频文件（不支持整文件传输）');
       }
-      if (!sent) await meshRef.current.sendStream(meta, readStream(file), fileId);
+      if (!(await meshRef.current.checkPeersMse())) {
+        throw new Error('有成员不支持边传边看（MSE），无法传输视频');
+      }
+      const audioCaps = await meshRef.current.checkPeersAudio();
+      await meshRef.current.sendMse(
+        meta,
+        fragmentFile(file, { startTime, signal: ctl.signal, audioCaps }),
+        { fileId, signal: ctl.signal }
+      );
     } catch (e) {
       if (!ctl.signal.aborted) setError(String(e?.message || e));
     } finally {
