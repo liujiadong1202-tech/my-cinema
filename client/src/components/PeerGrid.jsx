@@ -21,7 +21,6 @@ export default function PeerGrid({ localStream, remoteStreams, peerNames, visibl
     el.muted = next;
     setRemoteMuted((m) => ({ ...m, [id]: next }));
   }
-
   return (
     <div className={`cams-panel${visible ? '' : ' hidden'}`}>
       <div className="cams-header">
@@ -41,21 +40,19 @@ export default function PeerGrid({ localStream, remoteStreams, peerNames, visibl
               ref={(el) => {
                 if (el && el.srcObject !== stream) {
                   el.srcObject = stream;
-                  el.muted = true;
                   el.playsInline = true;
                   el.autoplay = true;
                 }
               }}
               autoPlay
-              muted
               playsInline
             />
             <button
-              className={`peer-sound${remoteMuted[id] === false ? ' on' : ''}`}
+              className={`peer-sound${remoteMuted[id] ? ' off' : ''}`}
               onClick={(e) => toggleRemoteMute(id, e.currentTarget.parentElement?.querySelector('video'))}
-              title="声音开关（iOS 需点按才能出声）"
+              title="对方声音开关"
             >
-              {remoteMuted[id] === false ? '🔊' : '🔇'}
+              {remoteMuted[id] ? '🔇' : '🔊'}
             </button>
             <span className="label">{peerNames.get(id) || '成员'}</span>
           </div>

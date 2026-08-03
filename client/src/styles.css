@@ -167,7 +167,9 @@ button:disabled {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   padding: 8px;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   gap: 8px;
 }
 
@@ -175,6 +177,8 @@ button:disabled {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   background: #1a1d26;
   border: 1px solid #2a2e3b;
   border-radius: 10px;
@@ -184,8 +188,9 @@ button:disabled {
 
 .actions {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
+  flex-wrap: wrap;
 }
 
 .transfer-host {
@@ -411,4 +416,149 @@ button:disabled {
 
 .online-input::placeholder {
   color: #5d6272;
+}
+
+@media (max-width: 720px) {
+  .home {
+    max-width: 100%;
+    margin: 6vh auto 0;
+    padding: 0 16px;
+    padding: 0 16px env(safe-area-inset-bottom);
+  }
+
+  .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 8px 10px;
+  }
+
+  .topbar > span:first-child {
+    text-align: center;
+  }
+
+  .actions {
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .actions button,
+  .actions select,
+  .transfer-host {
+    padding: 8px 10px;
+    font-size: 0.82rem;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .actions button[data-short] {
+    font-size: 0;
+  }
+
+  .actions button[data-short]::after {
+    content: attr(data-short);
+    font-size: 0.82rem;
+  }
+
+  .actions .danger {
+    flex: 0 0 auto;
+  }
+
+  .cams-panel {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: 8px;
+    max-width: none;
+    max-height: 55vh;
+  }
+
+  .cams {
+    max-height: 42vh;
+  }
+
+  .peer-card video {
+    width: 100px;
+    height: 74px;
+  }
+
+  .dbg-panel {
+    left: 8px;
+    right: 8px;
+    max-width: none;
+    max-height: 60vh;
+  }
+
+  .online-box {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .online-input,
+  .online-box .btn {
+    font-size: 16px;
+  }
+
+  .file-share {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .file-share .btn {
+    text-align: center;
+  }
+
+  .row input,
+  input:not([type]) {
+    font-size: 16px;
+  }
+
+  .toast {
+    top: calc(8px + env(safe-area-inset-top));
+  }
+
+  .invite-bar {
+    left: 8px;
+    right: 8px;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    transform: none;
+    max-width: none;
+  }
+}
+
+@media (min-width: 720px) {
+  .room {
+    max-width: 1400px;
+    margin: 0 auto;
+  }
+}
+
+@media (max-height: 480px) and (orientation: landscape) {
+  .room {
+    gap: 4px;
+  }
+
+  .topbar {
+    flex-direction: row;
+    padding: 4px 10px;
+  }
+
+  .actions button,
+  .actions select,
+  .transfer-host {
+    padding: 4px 8px;
+    font-size: 0.78rem;
+  }
+
+  .actions button[data-short]::after {
+    font-size: 0.78rem;
+  }
+
+  .cams-panel {
+    max-height: 80vh;
+  }
+
+  .cams {
+    max-height: 68vh;
+  }
 }

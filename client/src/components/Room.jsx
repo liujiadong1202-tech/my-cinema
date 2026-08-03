@@ -31,7 +31,7 @@ export default function Room({ session, onLeave }) {
   const [remoteStreams, setRemoteStreams] = useState(() => new Map());
   const [localStream, setLocalStream] = useState(null);
   const [camOn, setCamOn] = useState(false);
-  const [micOn, setMicOn] = useState(true);
+  const [micOn, setMicOn] = useState(false);
   const [videoSrc, setVideoSrc] = useState(null);
   const [mseReady, setMseReady] = useState(false);
   const [mseError, setMseError] = useState('');
@@ -78,44 +78,6 @@ export default function Room({ session, onLeave }) {
   useEffect(() => {
     isHostRef.current = isHost;
   }, [isHost]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let stream = null;
-    async function initMedia() {
-      const attempts = [
-        { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } },
-        { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false }
-      ];
-      for (const constraints of attempts) {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia(constraints);
-          break;
-        } catch {
-          stream = null;
-        }
-      }
-      if (!stream && !cancelled) {
-        setToast('摄像头不可用：需通过 HTTPS 访问且允许相机权限');
-      }
-      if (cancelled) {
-        stream?.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      if (stream) {
-        localStreamRef.current = stream;
-        setLocalStream(stream);
-        setCamOn(stream.getVideoTracks().length > 0);
-        setMicOn(false);
-        meshRef.current?.setLocalStream(stream);
-      }
-    }
-    initMedia();
-    return () => {
-      cancelled = true;
-      stream?.getTracks().forEach((t) => t.stop());
-    };
-  }, []);
 
   const applyStoredState = useCallback((video) => {
     if (!video || video.readyState < 1) return;
@@ -540,33 +502,55 @@ export default function Room({ session, onLeave }) {
     }
   }, [videoSrc, applyStoredState]);
 
-  function toggleCam() {
-    const tracks = localStream?.getVideoTracks();
-    if (!tracks?.length) return;
-    const next = !tracks[0].enabled;
-    tracks.forEach((t) => (t.enabled = next));
-    setCamOn(next);
+  function stopLocalTracks() {
+    localStreamRef.current?.getTracks().forEach((t) => t.stop());
+    localStreamRef.current = null;
+    setLocalStream(null);
+    meshRef.current?.setLocalStream(null);
+  }
+
+  function ensureLocalStream() {
+    if (localStreamRef.current) return localStreamRef.current;
+    const stream = new MediaStream();
+    localStreamRef.current = stream;
+    return stream;
+  }
+
+  async function toggleCam() {
+    if (camOn) {
+      const tracks = localStream?.getVideoTracks();
+      tracks?.forEach((t) => (t.enabled = false));
+      setCamOn(false);
+      return;
+    }
+    try {
+      const m = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+      });
+      const stream = ensureLocalStream();
+      m.getVideoTracks().forEach((t) => stream.addTrack(t));
+      setLocalStream(stream);
+      setCamOn(true);
+      meshRef.current?.setLocalStream(stream);
+    } catch {
+      setToast('摄像头不可用：需通过 HTTPS 访问且允许相机权限');
+    }
   }
 
   async function toggleMic() {
-    const stream = localStreamRef.current;
-    if (!stream) return;
-    const tracks = stream.getAudioTracks();
-    if (tracks.length && tracks[0].enabled) {
-      tracks.forEach((t) => (t.enabled = false));
+    if (micOn) {
+      const tracks = localStream?.getAudioTracks();
+      tracks?.forEach((t) => (t.enabled = false));
       setMicOn(false);
       return;
     }
     try {
-      let audioStream = stream;
-      if (!tracks.length) {
-        const m = await navigator.mediaDevices.getUserMedia({ audio: true });
-        m.getAudioTracks().forEach((t) => stream.addTrack(t));
-        meshRef.current?.setLocalStream(stream);
-        audioStream = stream;
-      }
-      audioStream.getAudioTracks().forEach((t) => (t.enabled = true));
+      const m = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = ensureLocalStream();
+      m.getAudioTracks().forEach((t) => stream.addTrack(t));
+      setLocalStream(stream);
       setMicOn(true);
+      meshRef.current?.setLocalStream(stream);
     } catch {
       setToast('麦克风不可用，请检查权限');
     }
@@ -574,6 +558,7 @@ export default function Room({ session, onLeave }) {
 
   function leave() {
     meshRef.current?.closeAll();
+    stopLocalTracks();
     socket.emit('leaveRoom');
     onLeave();
   }
@@ -612,13 +597,17 @@ export default function Room({ session, onLeave }) {
               ))}
             </select>
           )}
-          <button onClick={toggleCam}>{camOn ? '关摄像头' : '开摄像头'}</button>
-          <button onClick={toggleMic}>{micOn ? '关麦克风' : '开麦克风'}</button>
-          <button onClick={() => setCamsVisible((v) => !v)}>
+          <button onClick={toggleCam} data-short={camOn ? '关相机' : '开相机'}>
+            {camOn ? '关摄像头' : '开摄像头'}
+          </button>
+          <button onClick={toggleMic} data-short={micOn ? '关麦' : '开麦'}>
+            {micOn ? '关麦克风' : '开麦克风'}
+          </button>
+          <button onClick={() => setCamsVisible((v) => !v)} data-short={camsVisible ? '隐藏画面' : '显示画面'}>
             {camsVisible ? '隐藏视频画面' : '显示视频画面'}
           </button>
           <button onClick={() => setShowDbg((v) => !v)}>调试</button>
-          <button className="danger" onClick={leave}>
+          <button className="danger" onClick={leave} data-short="退出">
             退出
           </button>
         </span>
