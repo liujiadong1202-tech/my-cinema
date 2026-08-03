@@ -99,6 +99,18 @@ export function createMsePlayer(video, codec) {
 
   let retryTimer = null;
 
+  let pendingDuration = null;
+  const applyDuration = () => {
+    if (pendingDuration == null) return;
+    if (ms.readyState !== 'open' || sb?.updating) return;
+    try {
+      ms.duration = pendingDuration;
+      pendingDuration = null;
+    } catch {
+      // ignore
+    }
+  };
+
   const dbg = () => (window.__p2pDebug = window.__p2pDebug || {});
 
   ms.addEventListener(
@@ -124,6 +136,7 @@ export function createMsePlayer(video, codec) {
           D.updateends++;
           appended++;
           retries = 0;
+          applyDuration();
           maybeEnd();
           trim();
           drain();
@@ -131,6 +144,7 @@ export function createMsePlayer(video, codec) {
           if (appended > 1) fireReady();
           dbg().mseAppends = (dbg().mseAppends || 0) + 1;
         });
+        applyDuration();
         drain();
         maybeEnd();
       } catch (e) {
@@ -178,6 +192,11 @@ export function createMsePlayer(video, codec) {
       } catch {
         return -1;
       }
+    },
+    setDuration(duration) {
+      if (typeof duration !== 'number' || !isFinite(duration) || duration <= 0) return;
+      pendingDuration = duration;
+      applyDuration();
     },
     endOfStream() {
       dbg().mseEnded = true;

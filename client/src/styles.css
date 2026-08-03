@@ -185,6 +185,17 @@ button:disabled {
 .actions {
   display: flex;
   gap: 8px;
+  align-items: center;
+}
+
+.transfer-host {
+  padding: 5px 8px;
+  background: #232733;
+  color: #e5e8f0;
+  border: 1px solid #2a2e3b;
+  border-radius: 6px;
+  font-size: 0.85rem;
+  cursor: pointer;
 }
 
 .cams-panel {
@@ -330,53 +341,6 @@ button:disabled {
   align-items: center;
   justify-content: center;
   color: #5d6272;
-}
-
-.volume {
-  width: 120px;
-}
-
-.player-controls {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 8px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.progress-readonly {
-  flex: 1;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.25);
-  overflow: hidden;
-}
-
-.progress-fill {
-  height: 100%;
-  background: #4f9dff;
-  transition: width 0.25s linear;
-}
-
-.fullscreen-btn {
-  width: 34px;
-  height: 34px;
-  border: 1px solid rgba(255, 255, 255, 0.4);
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.5);
-  color: #fff;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.fullscreen-btn:hover {
-  background: rgba(0, 0, 0, 0.75);
 }
 
 .tap-overlay {

@@ -193,6 +193,14 @@ io.on('connection', (socket) => {
     socket.to(room.hostId).emit('syncRequest', { from: socket.id });
   });
 
+  socket.on('transferHost', ({ toId } = {}) => {
+    const room = socket.data.room;
+    if (!room || room.hostId !== socket.id) return;
+    if (!room.peers.has(toId)) return;
+    room.hostId = toId;
+    socket.to(room.roomId).emit('hostChanged', { hostId: room.hostId });
+  });
+
   socket.on('fileFlow', (payload) => {
     const room = socket.data.room;
     if (!room) return;

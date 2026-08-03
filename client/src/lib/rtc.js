@@ -335,7 +335,7 @@ export class MeshManager {
         if (item.kind === 'ready') {
           metaSent = true;
           for (const id of ids) {
-            this.sendFramed(id, { type: 'meta', fileId, name, size, mime, mode: 'mse', codec: item.codec, muted: !!item.muted }, null);
+            this.sendFramed(id, { type: 'meta', fileId, name, size, mime, mode: 'mse', codec: item.codec, muted: !!item.muted, duration: item.duration || 0 }, null);
           }
         } else if (item.kind === 'audioInit') {
           await flushAudio();

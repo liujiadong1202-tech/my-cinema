@@ -216,6 +216,15 @@ export function createAudioPlayer({ video }) {
     anchored = false;
   }
 
+  function onVolumeChange() {
+    if (!dest) return;
+    try {
+      dest.gain.value = video.muted ? 0 : video.volume;
+    } catch {
+      // ignore
+    }
+  }
+
   function start() {
     timer = setInterval(pump, TICK);
   }
@@ -229,6 +238,7 @@ export function createAudioPlayer({ video }) {
     video.removeEventListener('pause', onPause);
     video.removeEventListener('seeked', onSeeked);
     video.removeEventListener('ended', onEnded);
+    video.removeEventListener('volumechange', onVolumeChange);
     if (decoder) {
       try {
         decoder.close();
@@ -257,7 +267,9 @@ export function createAudioPlayer({ video }) {
   video.addEventListener('pause', onPause);
   video.addEventListener('seeked', onSeeked);
   video.addEventListener('ended', onEnded);
+  video.addEventListener('volumechange', onVolumeChange);
   start();
+  onVolumeChange();
 
   dbg().audioPlayer = { stats };
 

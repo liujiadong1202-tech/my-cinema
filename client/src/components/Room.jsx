@@ -169,6 +169,7 @@ export default function Room({ session, onLeave }) {
           mseFlowRef.current = { fileId: meta.fileId };
           flowSentRef.current = null;
           buf.player = createMsePlayer(videoRef.current, meta.codec);
+          if (meta.duration) buf.player.setDuration(meta.duration);
           if (meta.muted) {
             buf.audio = createAudioPlayer({ video: videoRef.current });
             audioPlayerRef.current = buf.audio;
@@ -343,7 +344,7 @@ export default function Room({ session, onLeave }) {
     }
     function onHostChanged({ hostId }) {
       setIsHost(hostId === socket.id);
-      setToast(hostId === socket.id ? '你已成为主持人' : '主持人已更换');
+      setToast(hostId === socket.id ? '你已成为主持人，可分享视频文件' : '主持人已更换');
     }
     socket.on('signal', onSignal);
     socket.on('peerJoined', onPeerJoined);
@@ -422,6 +423,20 @@ export default function Room({ session, onLeave }) {
   }, []);
 
   useEffect(() => {
+    if (isHost) return;
+    const video = videoRef.current;
+    if (!video) return;
+    const onSeeking = () => {
+      const target = mediaStateRef.current.time || 0;
+      if (Math.abs(video.currentTime - target) > 3) {
+        video.currentTime = target;
+      }
+    };
+    video.addEventListener('seeking', onSeeking);
+    return () => video.removeEventListener('seeking', onSeeking);
+  }, [isHost]);
+
+  useEffect(() => {
     if (!isHost) return;
     const timer = setInterval(() => {
       const video = videoRef.current;
@@ -482,6 +497,12 @@ export default function Room({ session, onLeave }) {
     onLeave();
   }
 
+  function transferHost(peerId) {
+    socket.emit('transferHost', { toId: peerId });
+  }
+
+  const otherPeers = [...peers.entries()].filter(([id]) => id !== socket.id);
+
   return (
     <div className="room">
       <header className="topbar">
@@ -489,6 +510,27 @@ export default function Room({ session, onLeave }) {
           房间 <b>{roomCode}</b> · {isHost ? '👑 主持人' : '成员'}
         </span>
         <span className="actions">
+          {isHost && otherPeers.length > 0 && (
+            <select
+              className="transfer-host"
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) {
+                  transferHost(e.target.value);
+                  e.target.value = '';
+                }
+              }}
+            >
+              <option value="" disabled>
+                移交主持人…
+              </option>
+              {otherPeers.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name || id.slice(0, 8)}
+                </option>
+              ))}
+            </select>
+          )}
           <button onClick={toggleCam}>{camOn ? '关摄像头' : '开摄像头'}</button>
           <button onClick={toggleMic}>{micOn ? '静音' : '开麦'}</button>
           <button onClick={() => setCamsVisible((v) => !v)}>

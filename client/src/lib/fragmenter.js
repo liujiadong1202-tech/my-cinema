@@ -115,7 +115,7 @@ export async function* fragmentFile(file, { startTime = 0, signal, audioCaps = {
       return;
     }
     started = true;
-    emit({ kind: 'ready', codec, muted });
+    emit({ kind: 'ready', codec, muted, duration: typeof info.duration === 'number' && isFinite(info.duration) ? info.duration : 0 });
     emit({ kind: 'init', buffer: initSeg.buffer });
     if (muted && unsupportedAudio.length) {
       const at = unsupportedAudio[0];
