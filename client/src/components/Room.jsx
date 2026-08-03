@@ -523,11 +523,18 @@ export default function Room({ session, onLeave }) {
       setCamOn(false);
       return;
     }
+    const stream = ensureLocalStream();
+    const live = stream.getVideoTracks().find((t) => t.readyState === 'live');
+    if (live) {
+      live.enabled = true;
+      setLocalStream(stream);
+      setCamOn(true);
+      return;
+    }
     try {
       const m = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
       });
-      const stream = ensureLocalStream();
       m.getVideoTracks().forEach((t) => stream.addTrack(t));
       setLocalStream(stream);
       setCamOn(true);
@@ -544,9 +551,16 @@ export default function Room({ session, onLeave }) {
       setMicOn(false);
       return;
     }
+    const stream = ensureLocalStream();
+    const live = stream.getAudioTracks().find((t) => t.readyState === 'live');
+    if (live) {
+      live.enabled = true;
+      setLocalStream(stream);
+      setMicOn(true);
+      return;
+    }
     try {
       const m = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const stream = ensureLocalStream();
       m.getAudioTracks().forEach((t) => stream.addTrack(t));
       setLocalStream(stream);
       setMicOn(true);
