@@ -86,18 +86,34 @@ export class MeshManager {
     peer.needRenegotiation = false;
     try {
       const offer = await peer.pc.createOffer();
+      if (peer.pc.signalingState !== 'stable') {
+        peer.needRenegotiation = true;
+        return;
+      }
       await peer.pc.setLocalDescription(offer);
       this.signal(id, { type: 'offer', sdp: offer });
     } catch (e) {
       console.warn('[rtc] createOffer failed:', e?.message);
+      peer.needRenegotiation = true;
     } finally {
       peer.negotiating = false;
       peer.makingOffer = false;
-      if (peer.needRenegotiation) {
+      this.scheduleRenegotiation(id);
+    }
+  }
+
+  scheduleRenegotiation(id) {
+    const peer = this.peers.get(id);
+    if (!peer || !peer.needRenegotiation) return;
+    clearTimeout(peer.renegTimer);
+    peer.renegTimer = setTimeout(() => {
+      const cur = this.peers.get(id);
+      if (!cur || cur !== peer) return;
+      if (peer.needRenegotiation && peer.pc.signalingState === 'stable' && !peer.negotiating) {
         peer.needRenegotiation = false;
         this.sendOffer(id);
       }
-    }
+    }, 300);
   }
 
   async connect(id, isInitiator) {
@@ -106,7 +122,7 @@ export class MeshManager {
     if (this.localStream && isInitiator) {
       this.localStream.getTracks().forEach((track) => pc.addTrack(track, this.localStream));
     }
-    const peer = { pc, channels: {}, initiator: isInitiator, polite: !isInitiator, negotiating: false, needRenegotiation: false, makingOffer: false, ignoreOffer: false, retryTimer: null, pendingIce: [] };    this.peers.set(id, peer);
+    const peer = { pc, channels: {}, initiator: isInitiator, polite: !isInitiator, negotiating: false, needRenegotiation: false, makingOffer: false, ignoreOffer: false, retryTimer: null, renegTimer: null, pendingIce: [] };    this.peers.set(id, peer);
 
     pc.onicecandidate = (event) => {
       if (event.candidate) this.signal(id, { type: 'ice', candidate: event.candidate });
@@ -462,7 +478,9 @@ export class MeshManager {
   }
 
   closeAll() {
-    for (const { pc } of this.peers.values()) {
+    for (const { pc, renegTimer, retryTimer } of this.peers.values()) {
+      clearTimeout(renegTimer);
+      clearTimeout(retryTimer);
       pc.getSenders().forEach((sender) => sender.track?.stop());
       pc.close();
     }
