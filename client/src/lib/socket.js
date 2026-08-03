@@ -5,6 +5,10 @@ const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:3001';
 let socket;
 let deviceId = null;
 
+export function getServerUrl() {
+  return SERVER_URL;
+}
+
 export function getDeviceId() {
   if (!deviceId) {
     try {

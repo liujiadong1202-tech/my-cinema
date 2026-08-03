@@ -6,10 +6,66 @@ const rooms = new Map();
 const users = new Map(); // deviceId -> { deviceId, nickname, sockets: Set<socketId> }
 const invites = new Map(); // token -> { from, to }
 
+const BILI_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+  Referer: 'https://www.bilibili.com',
+  Origin: 'https://www.bilibili.com'
+};
+
+function bvidFromUrl(input) {
+  const m = String(input || '').match(/BV[0-9A-Za-z]+/);
+  if (m) return m[0];
+  const av = String(input || '').match(/(?:av|AV)(\d+)/);
+  if (av) return av[0];
+  return null;
+}
+
+async function resolveBilibili(url) {
+  const bvid = bvidFromUrl(url);
+  if (!bvid) throw new Error('无法识别 B 站链接（需要包含 BV 号或 av 号）');
+  const viewRes = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, { headers: BILI_HEADERS });
+  const view = await viewRes.json();
+  if (view.code !== 0 || !view.data) {
+    throw new Error(`获取视频信息失败: ${view.message || view.code}`);
+  }
+  const data = view.data;
+  const pages = data.pages || [];
+  if (!pages.length) throw new Error('该视频没有可播放的分 P');
+  const cid = pages[0].cid;
+  const playRes = await fetch(
+    `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&qn=80&fnval=1&platform=html5&fourk=1&otype=json`,
+    { headers: BILI_HEADERS }
+  );
+  const play = await playRes.json();
+  if (play.code !== 0 || !play.data) {
+    throw new Error(`获取播放地址失败: ${play.message || play.code}`);
+  }
+  const durl = play.data.durl || [];
+  if (!durl.length) throw new Error('未获取到可播放地址（该视频可能需要登录或大会员）');
+  return {
+    title: data.title || '未知标题',
+    duration: durl[0].length || 0,
+    url: durl[0].url
+  };
+}
+
 const httpServer = http.createServer((req, res) => {
-  if (req.url === '/healthz') {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (url.pathname === '/healthz') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, time: Date.now() }));
+    return;
+  }
+  if (url.pathname === '/api/resolve/bilibili') {
+    resolveBilibili(url.searchParams.get('url') || '')
+      .then((result) => {
+        res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
+        res.end(JSON.stringify({ ok: true, ...result }));
+      })
+      .catch((e) => {
+        res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
+        res.end(JSON.stringify({ ok: false, message: String(e?.message || e) }));
+      });
     return;
   }
   res.writeHead(404);

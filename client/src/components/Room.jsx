@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getSocket } from '../lib/socket.js';
+import { getSocket, getServerUrl } from '../lib/socket.js';
 import { MeshManager } from '../lib/rtc.js';
 import { createMsePlayer } from '../lib/msePlayer.js';
 import { createAudioPlayer } from '../lib/audioPlayer.js';
@@ -40,6 +40,8 @@ export default function Room({ session, onLeave }) {
   const [receiving, setReceiving] = useState(null);
   const [camsVisible, setCamsVisible] = useState(true);
   const [showDbg, setShowDbg] = useState(false);
+  const [onlineUrl, setOnlineUrl] = useState('');
+  const [resolving, setResolving] = useState(false);
 
   const videoRef = useRef(null);
   const meshRef = useRef(null);
@@ -49,6 +51,7 @@ export default function Room({ session, onLeave }) {
   const mediaStateRef = useRef({ playing: false, time: 0 });
   const transferRef = useRef(null);
   const currentFileRef = useRef(null);
+  const onlineUrlRef = useRef(null);
   const proxyFileIdRef = useRef(null);
   const audioPlayerRef = useRef(null);
 
@@ -280,6 +283,9 @@ export default function Room({ session, onLeave }) {
       const video = videoRef.current;
       if (video && isHostRef.current) {
         sendMedia({ type: 'state', playing: !video.paused, time: video.currentTime });
+        if (onlineUrlRef.current) {
+          sendMedia({ type: 'videoUrl', url: onlineUrlRef.current });
+        }
       }
     });
     socket.on('fileFlow', ({ running }) => {
@@ -315,6 +321,47 @@ export default function Room({ session, onLeave }) {
   }, [socket]);
 
   const sendMedia = useCallback((msg) => socket.emit('media', msg), [socket]);
+
+  const playOnlineVideo = useCallback(
+    async (inputUrl) => {
+      const url = String(inputUrl || '').trim();
+      if (!url) {
+        setToast('请输入 B 站视频链接');
+        return;
+      }
+      setResolving(true);
+      try {
+        const res = await fetch(`${getServerUrl()}/api/resolve/bilibili?url=${encodeURIComponent(url)}`);
+        const json = await res.json();
+        if (!json.ok) {
+          setToast(json.message || '解析失败');
+          return;
+        }
+        for (const [fid, oldBuf] of fileBuffersRef.current) {
+          oldBuf.player?.destroy?.();
+          oldBuf.audio?.destroy?.();
+          fileBuffersRef.current.delete(fid);
+        }
+        audioPlayerRef.current?.destroy?.();
+        audioPlayerRef.current = null;
+        mseFlowRef.current = { fileId: null };
+        flowSentRef.current = null;
+        currentFileRef.current = null;
+        setVideoSrc((old) => {
+          if (old && old.startsWith('blob:')) URL.revokeObjectURL(old);
+          return json.url;
+        });
+        onlineUrlRef.current = json.url;
+        setToast(`已播放「${json.title}」`);
+        socket.emit('media', { type: 'videoUrl', url: json.url, title: json.title });
+      } catch (e) {
+        setToast(`解析失败: ${String(e?.message || e)}`);
+      } finally {
+        setResolving(false);
+      }
+    },
+    [socket]
+  );
 
   useEffect(() => {
     function onSignal({ from, data }) {
@@ -372,6 +419,24 @@ export default function Room({ session, onLeave }) {
       window.__p2pDebug = window.__p2pDebug || {};
       window.__p2pDebug.mediaMsgs = (window.__p2pDebug.mediaMsgs || 0) + 1;
       const video = videoRef.current;
+      if (msg.type === 'videoUrl') {
+        for (const [fid, oldBuf] of fileBuffersRef.current) {
+          oldBuf.player?.destroy?.();
+          oldBuf.audio?.destroy?.();
+          fileBuffersRef.current.delete(fid);
+        }
+        audioPlayerRef.current?.destroy?.();
+        audioPlayerRef.current = null;
+        mseFlowRef.current = { fileId: null };
+        flowSentRef.current = null;
+        setVideoSrc((old) => {
+          if (old && old.startsWith('blob:')) URL.revokeObjectURL(old);
+          return msg.url;
+        });
+        mediaStateRef.current = { playing: false, time: 0 };
+        setToast(`主持人播放「${msg.title || '在线视频'}」`);
+        return;
+      }
       if (msg.type === 'play') {
         mediaStateRef.current = { playing: true, time: msg.time };
       } else if (msg.type === 'pause') {
@@ -582,20 +647,38 @@ export default function Room({ session, onLeave }) {
           }}
         />
         {isHost && (
+          <div className="online-box">
+            <input
+              className="online-input"
+              placeholder="粘贴 B 站视频链接（如 https://www.bilibili.com/video/BVxxxx）"
+              value={onlineUrl}
+              onChange={(e) => setOnlineUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') playOnlineVideo(onlineUrl);
+              }}
+            />
+            <button className="btn" onClick={() => playOnlineVideo(onlineUrl)} disabled={resolving}>
+              {resolving ? '解析中…' : '在线播放'}
+            </button>
+          </div>
+        )}
+        {isHost && (
           <FileShare
             meshRef={meshRef}
             transferRef={transferRef}
-            onPick={(meta) =>
+            onPick={(meta) => {
+              onlineUrlRef.current = null;
               setVideoSrc((old) => {
                 if (old) URL.revokeObjectURL(old);
                 return URL.createObjectURL(meta.file);
-              })
-            }
+              });
+            }}
             onFileReady={(meta) => {
               currentFileRef.current = meta;
             }}
             onClear={() => {
               currentFileRef.current = null;
+              onlineUrlRef.current = null;
               setVideoSrc((old) => {
                 if (old) URL.revokeObjectURL(old);
                 return null;

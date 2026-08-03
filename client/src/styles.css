@@ -390,3 +390,25 @@ button:disabled {
 .file-share input[type='file'] {
   display: none;
 }
+
+.online-box {
+  display: flex;
+  gap: 8px;
+  padding: 8px 2px;
+  align-items: center;
+}
+
+.online-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  background: #232733;
+  color: #e5e8f0;
+  border: 1px solid #2a2e3b;
+  border-radius: 6px;
+  font-size: 0.85rem;
+}
+
+.online-input::placeholder {
+  color: #5d6272;
+}
