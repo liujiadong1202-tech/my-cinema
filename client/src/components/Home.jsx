@@ -1,9 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { getSocket, getDeviceId } from '../lib/socket.js';
 
+const NAME_KEY = 'p2p_nickname';
+
+function loadName() {
+  try {
+    return localStorage.getItem(NAME_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveName(name) {
+  try {
+    if (name) localStorage.setItem(NAME_KEY, name);
+    else localStorage.removeItem(NAME_KEY);
+  } catch {}
+}
+
 export default function Home({ onJoined }) {
   const socket = getSocket();
-  const [name, setName] = useState('');
+  const [name, setName] = useState(loadName);
   const [roomCodeLen, setRoomCodeLen] = useState(0);
   const [error, setError] = useState('');
   const [onlineUsers, setOnlineUsers] = useState([]);
@@ -86,7 +103,7 @@ export default function Home({ onJoined }) {
       <div className="card">
         <label>
           昵称
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="匿名" maxLength={20} />
+          <input value={name} onChange={(e) => { setName(e.target.value); saveName(e.target.value); }} placeholder="匿名" maxLength={20} />
         </label>
         <div className="row">
           <input
