@@ -49,9 +49,14 @@ export class MeshManager {
   addLocalTracks(id) {
     const peer = this.peers.get(id);
     if (!peer || !this.localStream) return false;
-    if (peer.pc.getSenders().some((s) => s.track)) return false;
-    this.localStream.getTracks().forEach((track) => peer.pc.addTrack(track, this.localStream));
-    return true;
+    const existing = new Set(peer.pc.getSenders().map((s) => s.track?.kind).filter(Boolean));
+    const added = [];
+    for (const track of this.localStream.getTracks()) {
+      if (existing.has(track.kind)) continue;
+      peer.pc.addTrack(track, this.localStream);
+      added.push(track);
+    }
+    return added.length > 0;
   }
 
   setLocalStream(stream) {

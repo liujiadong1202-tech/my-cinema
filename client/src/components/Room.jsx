@@ -81,9 +81,8 @@ export default function Room({ session, onLeave }) {
     let stream = null;
     async function initMedia() {
       const attempts = [
-        { audio: true, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } },
         { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } },
-        { audio: true }
+        { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false }
       ];
       for (const constraints of attempts) {
         try {
@@ -94,7 +93,7 @@ export default function Room({ session, onLeave }) {
         }
       }
       if (!stream && !cancelled) {
-        setToast('摄像头/麦克风不可用：需通过 HTTPS 访问且允许相机、麦克风权限');
+        setToast('摄像头不可用：需通过 HTTPS 访问且允许相机权限');
       }
       if (cancelled) {
         stream?.getTracks().forEach((t) => t.stop());
@@ -104,6 +103,7 @@ export default function Room({ session, onLeave }) {
         localStreamRef.current = stream;
         setLocalStream(stream);
         setCamOn(stream.getVideoTracks().length > 0);
+        setMicOn(false);
         meshRef.current?.setLocalStream(stream);
       }
     }
@@ -483,12 +483,28 @@ export default function Room({ session, onLeave }) {
     setCamOn(next);
   }
 
-  function toggleMic() {
-    const tracks = localStream?.getAudioTracks();
-    if (!tracks?.length) return;
-    const next = !tracks[0].enabled;
-    tracks.forEach((t) => (t.enabled = next));
-    setMicOn(next);
+  async function toggleMic() {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const tracks = stream.getAudioTracks();
+    if (tracks.length && tracks[0].enabled) {
+      tracks.forEach((t) => (t.enabled = false));
+      setMicOn(false);
+      return;
+    }
+    try {
+      let audioStream = stream;
+      if (!tracks.length) {
+        const m = await navigator.mediaDevices.getUserMedia({ audio: true });
+        m.getAudioTracks().forEach((t) => stream.addTrack(t));
+        meshRef.current?.setLocalStream(stream);
+        audioStream = stream;
+      }
+      audioStream.getAudioTracks().forEach((t) => (t.enabled = true));
+      setMicOn(true);
+    } catch {
+      setToast('麦克风不可用，请检查权限');
+    }
   }
 
   function leave() {
@@ -532,7 +548,7 @@ export default function Room({ session, onLeave }) {
             </select>
           )}
           <button onClick={toggleCam}>{camOn ? '关摄像头' : '开摄像头'}</button>
-          <button onClick={toggleMic}>{micOn ? '静音' : '开麦'}</button>
+          <button onClick={toggleMic}>{micOn ? '关麦克风' : '开麦克风'}</button>
           <button onClick={() => setCamsVisible((v) => !v)}>
             {camsVisible ? '隐藏视频画面' : '显示视频画面'}
           </button>
