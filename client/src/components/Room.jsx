@@ -347,6 +347,15 @@ export default function Room({ session, onLeave }) {
     socket.on('peerJoined', onPeerJoined);
     socket.on('peerLeft', onPeerLeft);
     socket.on('hostChanged', onHostChanged);
+
+    if (session.isHost) {
+      for (const p of session.room.peers) {
+        if (p.id !== socket.id) {
+          meshRef.current?.connect(p.id, true).catch(() => {});
+        }
+      }
+    }
+
     return () => {
       socket.off('signal', onSignal);
       socket.off('peerJoined', onPeerJoined);

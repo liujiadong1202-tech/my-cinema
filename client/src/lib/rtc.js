@@ -77,6 +77,8 @@ export class MeshManager {
       return;
     }
     peer.negotiating = true;
+    peer.makingOffer = true;
+    peer.needRenegotiation = false;
     try {
       const offer = await peer.pc.createOffer();
       await peer.pc.setLocalDescription(offer);
@@ -85,6 +87,7 @@ export class MeshManager {
       console.warn('[rtc] createOffer failed:', e?.message);
     } finally {
       peer.negotiating = false;
+      peer.makingOffer = false;
       if (peer.needRenegotiation) {
         peer.needRenegotiation = false;
         this.sendOffer(id);
@@ -98,8 +101,7 @@ export class MeshManager {
     if (this.localStream && isInitiator) {
       this.localStream.getTracks().forEach((track) => pc.addTrack(track, this.localStream));
     }
-    const peer = { pc, channels: {}, initiator: isInitiator, negotiating: false, needRenegotiation: false };
-    this.peers.set(id, peer);
+    const peer = { pc, channels: {}, initiator: isInitiator, polite: !isInitiator, negotiating: false, needRenegotiation: false, makingOffer: false, ignoreOffer: false, retryTimer: null, pendingIce: [] };    this.peers.set(id, peer);
 
     pc.onicecandidate = (event) => {
       if (event.candidate) this.signal(id, { type: 'ice', candidate: event.candidate });
@@ -116,9 +118,31 @@ export class MeshManager {
       peer.channels.sync = this.createChannel(id, 'sync');
       peer.channels.file = this.createChannel(id, 'file');
       await this.sendOffer(id);
+      this.scheduleOfferRetry(id);
     }
     pc.ondatachannel = (event) => this.bindChannel(id, event.channel);
     return pc;
+  }
+
+  scheduleOfferRetry(id) {
+    const peer = this.peers.get(id);
+    if (!peer || peer.retryTimer) return;
+    peer.retryTimer = setTimeout(async () => {
+      peer.retryTimer = null;
+      const cur = this.peers.get(id);
+      if (!cur || cur !== peer) return;
+      if (['connected', 'failed', 'closed'].includes(peer.pc.connectionState)) return;
+      if (peer.pc.signalingState !== 'have-local-offer') return;
+      try {
+        await peer.pc.setLocalDescription({ type: 'rollback' });
+      } catch {
+        // ignore
+      }
+      await this.sendOffer(id);
+      const pending = peer.pendingIce.splice(0);
+      for (const c of pending) peer.pc.addIceCandidate(c).catch(() => {});
+      this.scheduleOfferRetry(id);
+    }, 4000);
   }
 
   createChannel(id, label) {
@@ -377,12 +401,21 @@ export class MeshManager {
   async processSignal(id, data) {
     try {
       const pc = this.peers.has(id) ? this.peers.get(id).pc : await this.connect(id, false);
+      const peer = this.peers.get(id);
       if (data.type === 'ice') {
-        await pc.addIceCandidate(data.candidate);
+        if (!pc.remoteDescription) {
+          peer?.pendingIce.push(data.candidate);
+        } else {
+          await pc.addIceCandidate(data.candidate);
+        }
       } else if (data.type === 'renegotiate') {
         this.sendOffer(id);
       } else if (data.type === 'offer') {
-        if (pc.signalingState === 'have-local-offer') {
+        const hadLocalOffer = pc.signalingState === 'have-local-offer';
+        if (pc.signalingState !== 'stable') {
+          if (!peer.polite && hadLocalOffer) {
+            return;
+          }
           try {
             await pc.setLocalDescription({ type: 'rollback' });
           } catch {
@@ -393,15 +426,24 @@ export class MeshManager {
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         this.signal(id, { type: 'answer', sdp: answer });
-        const peer = this.peers.get(id);
         const added = this.addLocalTracks(id);
-        if (peer && (added || peer.needRenegotiation)) {
+        if (peer) {
+          const pending = peer.pendingIce.splice(0);
+          for (const c of pending) pc.addIceCandidate(c).catch(() => {});
+        }
+        if (peer && (added || hadLocalOffer || peer.needRenegotiation)) {
           peer.needRenegotiation = false;
           this.sendOffer(id);
         }
       } else if (data.type === 'answer') {
+        if (pc.signalingState !== 'have-local-offer') {
+          return;
+        }
         await pc.setRemoteDescription(data.sdp);
-        const peer = this.peers.get(id);
+        if (peer) {
+          const pending = peer.pendingIce.splice(0);
+          for (const c of pending) pc.addIceCandidate(c).catch(() => {});
+        }
         if (peer?.needRenegotiation) {
           peer.needRenegotiation = false;
           this.sendOffer(id);

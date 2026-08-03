@@ -48,6 +48,7 @@ function makeStream() {
 }
 
 function peerState(name, pc) {
+  if (!pc) return `${name} no-pc`;
   const senders = pc.getSenders().map((s) => s.track?.kind).filter(Boolean).join(',');
   const receivers = pc.getReceivers().filter((r) => r.track && r.track.kind).map((r) => r.track.kind + (r.track.muted ? '(m)' : '')).join(',');
   return `${name} signaling=${pc.signalingState} conn=${pc.connectionState} senders=[${senders}] remote=[${receivers}]`;
@@ -60,9 +61,18 @@ let host, guest;
 const route = {};
 const tx = (from, data, toCb) => {
   log(`signal ${from}-> ${data.type}`);
-  toCb(data);
+  setTimeout(() => toCb(data), Math.random() * 150 + 20);
 };
-route.toGuest = (data) => tx('HOST', data, (d) => guest.handleSignal('host', d));
+// guest 的 signal 监听 1.2s 后才就绪（模拟 React 挂载延迟），此前的 offer/ice 全部丢弃。
+let guestReady = false;
+setTimeout(() => {
+  guestReady = true;
+  log('--- guest signal listener ready (1.2s) ---');
+}, 1200);
+route.toGuest = (data) => tx('HOST', data, (d) => {
+  if (!guestReady) { log('GUEST dropped signal: ' + d.type); return; }
+  guest.handleSignal('host', d);
+});
 route.toHost = (data) => tx('GUEST', data, (d) => host.handleSignal('guest', d));
 
 host = new MeshManager({
@@ -76,44 +86,50 @@ guest = new MeshManager({
   onFileMeta: () => {}, onFileChunk: () => {}, onFileDone: () => {}, onProgress: () => {}, onSync: () => {}
 });
 
-// Host has stream ready, connects as initiator.
-host.setLocalStream(hostStream);
+// 邀请建房模式：仅 host 主动 connect（guest 依赖 host 的 offer 建连）。
+// guest 的 signal 监听可能延迟就绪，host 的 offer 会重发兜底。
 await host.connect('guest', true);
 log('host connect done');
 log(peerState('HOST', host.peers.get('guest').pc));
-log(peerState('GUEST', guest.peers.get('host').pc));
+log(peerState('GUEST', guest.peers.get('host')?.pc));
 
-// Guest's camera stream resolves LATE (after connection), simulating real usage.
+// 双方摄像头异步就绪（间隔错开，模拟真实时序）。
 setTimeout(() => {
-  log('--- guest stream becomes ready ---');
+  log('--- host stream becomes ready (1s) ---');
+  host.setLocalStream(hostStream);
+  log(peerState('HOST', host.peers.get('guest').pc));
+  log(peerState('GUEST', guest.peers.get('host')?.pc));
+}, 1000);
+setTimeout(() => {
+  log('--- guest stream becomes ready (1.8s) ---');
   guest.setLocalStream(guestStream);
   log(peerState('HOST', host.peers.get('guest').pc));
-  log(peerState('GUEST', guest.peers.get('host').pc));
-}, 1500);
+  log(peerState('GUEST', guest.peers.get('host')?.pc));
+}, 1800);
 
 setTimeout(() => {
-  const hpc = host.peers.get('guest').pc;
-  const gpc = guest.peers.get('host').pc;
+  const hpc = host.peers.get('guest')?.pc;
+  const gpc = guest.peers.get('host')?.pc;
   log('--- final (4.5s) ---');
   log(peerState('HOST', hpc));
   log(peerState('GUEST', gpc));
 }, 4500);
 
 setTimeout(() => {
-  const hpc = host.peers.get('guest').pc;
-  const gpc = guest.peers.get('host').pc;
-  log('--- final (7s) ---');
+  const hpc = host.peers.get('guest')?.pc;
+  const gpc = guest.peers.get('host')?.pc;
+  log('--- final (10s) ---');
   log(peerState('HOST', hpc));
   log(peerState('GUEST', gpc));
-  const hRemote = hpc.getReceivers().filter((r) => r.track && r.track.kind).length;
-  const gRemote = gpc.getReceivers().filter((r) => r.track && r.track.kind).length;
+  const hRemote = hpc ? hpc.getReceivers().filter((r) => r.track && r.track.kind).length : 0;
+  const gRemote = gpc ? gpc.getReceivers().filter((r) => r.track && r.track.kind).length : 0;
   const pass = hRemote >= 2 && gRemote >= 2;
   log('HOST remote tracks: ' + hRemote);
   log('GUEST remote tracks: ' + gRemote);
   log('RESULT: ' + (pass ? 'PASS' : 'FAIL'));
   document.title = 'DONE';
   const t = setTimeout(() => {}, 5000);
-}, 7000);
+}, 10000);
 </script>
 </body>
 </html>
