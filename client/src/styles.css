@@ -242,6 +242,116 @@ button:disabled {
   color: #5fd68a;
 }
 
+.net-panel {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 35;
+  width: 300px;
+  max-width: 92vw;
+  background: rgba(12, 14, 20, 0.95);
+  border: 1px solid #3a4055;
+  border-radius: 10px;
+  padding: 10px;
+  font-size: 0.8rem;
+  color: #b9c2d6;
+}
+
+.net-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.85rem;
+  color: #e8e8f0;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.net-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+}
+
+.net-name {
+  flex: 0 0 70px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.net-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.net-dot.connected {
+  background: #5fd68a;
+}
+
+.net-dot.connecting {
+  background: #f5c14a;
+}
+
+.net-dot.new {
+  background: #f5c14a;
+}
+
+.net-dot.disconnected,
+.net-dot.failed,
+.net-dot.closed {
+  background: #ff6b6b;
+}
+
+.net-type {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #232734;
+}
+
+.net-type.net-host {
+  color: #5fd68a;
+}
+
+.net-type.net-srflx {
+  color: #f5c14a;
+}
+
+.net-type.net-relay {
+  color: #ff8c8c;
+}
+
+.net-ip {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #7a8298;
+  font-size: 0.75rem;
+}
+
+.net-speed {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 720px) {
+  .net-panel {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    bottom: 8px;
+    top: auto;
+    max-height: 45vh;
+    overflow-y: auto;
+  }
+}
+
 .dbg-panel .bad {
   color: #ff6b6b;
 }

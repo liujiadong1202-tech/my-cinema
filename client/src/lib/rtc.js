@@ -19,7 +19,7 @@ const uuid = () =>
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 export class MeshManager {
-  constructor({ signal, onRemoteStream, onFileMeta, onFileChunk, onFileDone, onProgress, onSync, onAudioInit, onAudioChunk }) {
+  constructor({ signal, onRemoteStream, onFileMeta, onFileChunk, onFileDone, onProgress, onSync, onAudioInit, onAudioChunk, onStats }) {
     this.signal = signal;
     this.onRemoteStream = onRemoteStream;
     this.onFileMeta = onFileMeta;
@@ -29,11 +29,13 @@ export class MeshManager {
     this.onSync = onSync;
     this.onAudioInit = onAudioInit;
     this.onAudioChunk = onAudioChunk;
+    this.onStats = onStats;
     this.localStream = null;
     this.peers = new Map();
     this.flowRef = { paused: false };
     this.mseSupported = true;
     this.signalQueue = new Map();
+    this.statsTimer = null;
   }
 
   setFlow(paused) {
@@ -142,7 +144,75 @@ export class MeshManager {
       this.scheduleOfferRetry(id);
     }
     pc.ondatachannel = (event) => this.bindChannel(id, event.channel);
+    this.startStats();
     return pc;
+  }
+
+  startStats() {
+    if (this.statsTimer || !this.onStats) return;
+    this.statsPrev = new Map();
+    this.statsTimer = setInterval(() => {
+      const tasks = [];
+      for (const [id, peer] of this.peers.entries()) {
+        if (!peer.pc || peer.pc.connectionState === 'closed') continue;
+        tasks.push(
+          peer.pc
+            .getStats()
+            .then((stats) => {
+              const s = this.parseStats(id, stats);
+              if (s) return { id, ...s };
+              return null;
+            })
+            .catch(() => null)
+        );
+      }
+      Promise.all(tasks).then((results) => {
+        const list = results.filter(Boolean);
+        if (list.length) this.onStats?.(list);
+      });
+    }, 1000);
+  }
+
+  parseStats(id, stats) {
+    let transport = null;
+    let candidatePair = null;
+    let remoteCandidate = null;
+    let bytesSent = 0;
+    let bytesReceived = 0;
+    stats.forEach((s) => {
+      if (s.type === 'candidate-pair' && s.state === 'succeeded' && (!candidatePair || s.nominated)) {
+        candidatePair = s;
+      }
+      if (s.type === 'transport') {
+        transport = s;
+        bytesSent = s.bytesSent || 0;
+        bytesReceived = s.bytesReceived || 0;
+      }
+    });
+    if (!candidatePair) return null;
+    if (candidatePair.remoteCandidateId) {
+      const rc = stats.get(candidatePair.remoteCandidateId);
+      if (rc) remoteCandidate = rc;
+    }
+    const prev = this.statsPrev.get(id);
+    this.statsPrev.set(id, { bytesSent, bytesReceived, t: Date.now() });
+    let up = 0;
+    let down = 0;
+    if (prev && Date.now() > prev.t) {
+      const dt = (Date.now() - prev.t) / 1000;
+      up = Math.max(0, ((bytesSent - prev.bytesSent) / dt) * 8);
+      down = Math.max(0, ((bytesReceived - prev.bytesReceived) / dt) * 8);
+    }
+    const kind = remoteCandidate?.candidateType || 'unknown';
+    const pc = this.peers.get(id)?.pc;
+    return {
+      state: pc?.connectionState || 'closed',
+      type: kind,
+      protocol: remoteCandidate?.protocol || '',
+      ip: remoteCandidate?.ip || remoteCandidate?.address || '',
+      up,
+      down
+    };
   }
 
   scheduleOfferRetry(id) {
@@ -478,6 +548,8 @@ export class MeshManager {
   }
 
   closeAll() {
+    clearInterval(this.statsTimer);
+    this.statsTimer = null;
     for (const { pc, renegTimer, retryTimer } of this.peers.values()) {
       clearTimeout(renegTimer);
       clearTimeout(retryTimer);

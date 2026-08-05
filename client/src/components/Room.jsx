@@ -10,6 +10,14 @@ import FileShare from './FileShare.jsx';
 
 const SYNC_THRESHOLD = 0.6;
 
+function fmtSpeed(bps) {
+  if (!bps || bps <= 0) return '0';
+  if (bps < 1000) return `${bps.toFixed(0)} b/s`;
+  if (bps < 1e6) return `${(bps / 1000).toFixed(1)} kb/s`;
+  if (bps < 1e9) return `${(bps / 1e6).toFixed(1)} Mb/s`;
+  return `${(bps / 1e9).toFixed(2)} Gb/s`;
+}
+
 function supportsMseVideo() {
   const Ctor = window.ManagedMediaSource || window.MediaSource;
   if (typeof Ctor === 'undefined') return false;
@@ -40,8 +48,10 @@ export default function Room({ session, onLeave }) {
   const [receiving, setReceiving] = useState(null);
   const [camsVisible, setCamsVisible] = useState(true);
   const [showDbg, setShowDbg] = useState(false);
+  const [netVisible, setNetVisible] = useState(false);
   const [onlineUrl, setOnlineUrl] = useState('');
   const [resolving, setResolving] = useState(false);
+  const [netStats, setNetStats] = useState([]);
 
   const videoRef = useRef(null);
   const meshRef = useRef(null);
@@ -92,8 +102,7 @@ export default function Room({ session, onLeave }) {
 
   useEffect(() => {
     const mesh = new MeshManager({
-      signal: (to, data) => socket.emit('signal', { to, data }),
-      onRemoteStream: (id, stream) =>
+      signal: (to, data) => socket.emit('signal', { to, data }),onRemoteStream: (id, stream) =>
         setRemoteStreams((prev) => {
           const existing = prev.get(id);
           if (existing) {
@@ -233,6 +242,13 @@ export default function Room({ session, onLeave }) {
       onAudioChunk: (id, fileId, payload) => {
         const buf = fileBuffersRef.current.get(fileId);
         if (buf?.audio) buf.audio.pushBatch(payload);
+      },
+      onStats: (results) => {
+        setNetStats((prev) => {
+          const map = new Map(prev.map((r) => [r.id, r]));
+          for (const r of results) map.set(r.id, { ...map.get(r.id), ...r, ts: Date.now() });
+          return [...map.values()];
+        });
       }
     });
     meshRef.current = mesh;
@@ -621,6 +637,9 @@ export default function Room({ session, onLeave }) {
             {camsVisible ? '隐藏视频画面' : '显示视频画面'}
           </button>
           <button onClick={() => setShowDbg((v) => !v)}>调试</button>
+          <button onClick={() => setNetVisible((v) => !v)} data-short={netVisible ? '网络' : '网络'}>
+            {netVisible ? '隐藏网络状态' : '网络状态'}
+          </button>
           <button className="danger" onClick={leave} data-short="退出">
             退出
           </button>
@@ -703,6 +722,29 @@ export default function Room({ session, onLeave }) {
         )}
       </div>
       {toast && <div className="toast">{toast}</div>}
+      {netVisible && (
+        <div className="net-panel">
+          <div className="net-header">
+            <span>网络状态</span>
+            <button className="cams-close" onClick={() => setNetVisible(false)}>×</button>
+          </div>
+          {netStats.length === 0 ? (
+            <div className="muted">等待对端连接…</div>
+          ) : (
+            netStats.map((s) => (
+              <div className="net-row" key={s.id}>
+                <span className="net-name">{peers.get(s.id) || s.id.slice(0, 8)}</span>
+                <span className={`net-dot ${s.state}`} />
+                <span className={`net-type net-${s.type}`}>
+                  {s.type === 'host' ? '局域网直连' : s.type === 'srflx' ? '公网穿透' : s.type === 'relay' ? '中继' : s.type}
+                </span>
+                <span className="net-ip">{s.ip || ''}</span>
+                <span className="net-speed">↓ {fmtSpeed(s.down)} ↑ {fmtSpeed(s.up)}</span>
+              </div>
+            ))
+          )}
+        </div>
+      )}
       {showDbg && (
         <div className="dbg-panel">
           {[
