@@ -52,6 +52,8 @@ export default function Room({ session, onLeave }) {
   const [onlineUrl, setOnlineUrl] = useState('');
   const [resolving, setResolving] = useState(false);
   const [netStats, setNetStats] = useState([]);
+  const [shareOpen, setShareOpen] = useState(true);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const videoRef = useRef(null);
   const meshRef = useRef(null);
@@ -602,10 +604,11 @@ export default function Room({ session, onLeave }) {
   return (
     <div className="room">
       <header className="topbar">
-        <span>
-          房间 <b>{roomCode}</b> · {isHost ? '👑 主持人' : '成员'}
+        <span className="desktop-only">
+          房间 <b>{roomCode}</b>
+          {isHost && <span className="role-host">👑 主持人</span>}
         </span>
-        <span className="actions">
+        <span className="actions desktop-only">
           {isHost && otherPeers.length > 0 && (
             <select
               className="transfer-host"
@@ -627,22 +630,24 @@ export default function Room({ session, onLeave }) {
               ))}
             </select>
           )}
-          <button onClick={toggleCam} data-short={camOn ? '关相机' : '开相机'}>
-            {camOn ? '关摄像头' : '开摄像头'}
-          </button>
-          <button onClick={toggleMic} data-short={micOn ? '关麦' : '开麦'}>
-            {micOn ? '关麦克风' : '开麦克风'}
-          </button>
-          <button onClick={() => setCamsVisible((v) => !v)} data-short={camsVisible ? '隐藏画面' : '显示画面'}>
-            {camsVisible ? '隐藏视频画面' : '显示视频画面'}
+          <button onClick={toggleCam}>{camOn ? '关摄像头' : '开摄像头'}</button>
+          <button onClick={toggleMic}>{micOn ? '关麦克风' : '开麦克风'}</button>
+          <button onClick={() => setCamsVisible((v) => !v)}>
+            {camsVisible ? '隐藏画面' : '显示画面'}
           </button>
           <button onClick={() => setShowDbg((v) => !v)}>调试</button>
-          <button onClick={() => setNetVisible((v) => !v)} data-short={netVisible ? '网络' : '网络'}>
-            {netVisible ? '隐藏网络状态' : '网络状态'}
-          </button>
-          <button className="danger" onClick={leave} data-short="退出">
+          <button onClick={() => setNetVisible((v) => !v)}>网络</button>
+          <button className="danger" onClick={leave}>
             退出
           </button>
+        </span>
+
+        {/* mobile topbar: just room + peer status */}
+        <span className="mobile-only top-title">
+          <span>
+            房间 <b>{roomCode}</b>
+          </span>
+          {isHost && <span className="role-host">👑</span>}
         </span>
       </header>
       <div className="stage">
@@ -669,44 +674,44 @@ export default function Room({ session, onLeave }) {
           }}
         />
         {isHost && (
-          <div className="online-box">
-            <input
-              className="online-input"
-              placeholder="粘贴 B 站视频链接（如 https://www.bilibili.com/video/BVxxxx）"
-              value={onlineUrl}
-              onChange={(e) => setOnlineUrl(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') playOnlineVideo(onlineUrl);
+          <div className={`controls${shareOpen ? '' : ' closed'}`}>
+            <div className="online-box">
+              <input
+                className="online-input"
+                placeholder="粘贴 B 站视频链接（如 https://www.bilibili.com/video/BVxxxx）"
+                value={onlineUrl}
+                onChange={(e) => setOnlineUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') playOnlineVideo(onlineUrl);
+                }}
+              />
+              <button className="btn" onClick={() => playOnlineVideo(onlineUrl)} disabled={resolving}>
+                {resolving ? '解析中…' : '在线播放'}
+              </button>
+            </div>
+            <FileShare
+              meshRef={meshRef}
+              transferRef={transferRef}
+              onPick={(meta) => {
+                onlineUrlRef.current = null;
+                setVideoSrc((old) => {
+                  if (old) URL.revokeObjectURL(old);
+                  return URL.createObjectURL(meta.file);
+                });
+              }}
+              onFileReady={(meta) => {
+                currentFileRef.current = meta;
+              }}
+              onClear={() => {
+                currentFileRef.current = null;
+                onlineUrlRef.current = null;
+                setVideoSrc((old) => {
+                  if (old) URL.revokeObjectURL(old);
+                  return null;
+                });
               }}
             />
-            <button className="btn" onClick={() => playOnlineVideo(onlineUrl)} disabled={resolving}>
-              {resolving ? '解析中…' : '在线播放'}
-            </button>
           </div>
-        )}
-        {isHost && (
-          <FileShare
-            meshRef={meshRef}
-            transferRef={transferRef}
-            onPick={(meta) => {
-              onlineUrlRef.current = null;
-              setVideoSrc((old) => {
-                if (old) URL.revokeObjectURL(old);
-                return URL.createObjectURL(meta.file);
-              });
-            }}
-            onFileReady={(meta) => {
-              currentFileRef.current = meta;
-            }}
-            onClear={() => {
-              currentFileRef.current = null;
-              onlineUrlRef.current = null;
-              setVideoSrc((old) => {
-                if (old) URL.revokeObjectURL(old);
-                return null;
-              });
-            }}
-          />
         )}
         {needsTap && (
           <div
@@ -722,6 +727,88 @@ export default function Room({ session, onLeave }) {
         )}
       </div>
       {toast && <div className="toast">{toast}</div>}
+      {/* mobile bottom nav */}
+      <nav className="bottom-nav">
+        <button className={camOn ? 'on' : ''} onClick={toggleCam}>
+          <span className="ico">{camOn ? '🎥' : '📷'}</span>
+          <span>{camOn ? '摄像头' : '摄像头'}</span>
+        </button>
+        <button className={micOn ? 'on' : ''} onClick={toggleMic}>
+          <span className="ico">{micOn ? '🎤' : '🎙️'}</span>
+          <span>{micOn ? '麦克风' : '麦克风'}</span>
+        </button>
+        <button className={camsVisible ? 'on' : ''} onClick={() => setCamsVisible((v) => !v)}>
+          <span className="ico">🖥️</span>
+          <span>{camsVisible ? '画面' : '画面'}</span>
+        </button>
+        {isHost && (
+          <button className={shareOpen ? 'on' : ''} onClick={() => setShareOpen((v) => !v)}>
+            <span className="ico">📤</span>
+            <span>分享</span>
+          </button>
+        )}
+        <button className={moreOpen ? 'more-on on' : ''} onClick={() => setMoreOpen((v) => !v)}>
+          <span className="ico">☰</span>
+          <span>更多</span>
+        </button>
+        <button className="danger" onClick={leave}>
+          <span className="ico">⏻</span>
+          <span>退出</span>
+        </button>
+      </nav>
+
+      {/* mobile more sheet */}
+      {moreOpen && (
+        <div className="more-sheet">
+          <div className="more-head">
+            <span>更多</span>
+            <button className="cams-close" onClick={() => setMoreOpen(false)}>×</button>
+          </div>
+          <button
+            className={`more-item${netVisible ? ' on' : ''}`}
+            onClick={() => {
+              setNetVisible((v) => !v);
+              setMoreOpen(false);
+            }}
+          >
+            网络状态 {netVisible ? '●' : ''}
+          </button>
+          <button
+            className={`more-item${showDbg ? ' on' : ''}`}
+            onClick={() => {
+              setShowDbg((v) => !v);
+              setMoreOpen(false);
+            }}
+          >
+            调试面板 {showDbg ? '●' : ''}
+          </button>
+          {isHost && otherPeers.length > 0 && (
+            <select
+              className="transfer-host-m"
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) {
+                  transferHost(e.target.value);
+                  e.target.value = '';
+                  setMoreOpen(false);
+                }
+              }}
+            >
+              <option value="" disabled>
+                移交主持人…
+              </option>
+              {otherPeers.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name || id.slice(0, 8)}
+                </option>
+              ))}
+            </select>
+          )}
+          <button className="danger more-item" onClick={leave}>
+            退出房间
+          </button>
+        </div>
+      )}
       {netVisible && (
         <div className="net-panel">
           <div className="net-header">
